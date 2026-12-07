@@ -1,3 +1,38 @@
+# Secrets and local overrides; only the examples are tracked
+.env
+.env.*
+!.env.example
+config/*.local.yaml
+
+# Machine-local artifacts: exports, e2e output, virtualenvs
+/local/
+
+# OS and editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Agent tooling
+.claude/worktrees/
+.superpowers/
+.worktrees/
+.codegraph/
+.kiro/
+
+# Build output and pinned tools downloaded into bin/
+bin/
+dist/
+build/
+
+# Written into the work tree by CI jobs
+.cache/
+.go/
+.go-build.json
+
 # Binaries for programs and plugins
 *.exe
 *.exe~
@@ -8,32 +43,14 @@
 # Test binary, built with `go test -c`
 *.test
 
-# Output of the go coverage tool, specifically when used with LiteIDE
+# Output of the go coverage tool
 *.out
+coverage.txt
+coverage.html
+*.coverprofile
 
-# Dependency directories (remove the comment below to include it)
+# Dependency directories
 vendor/
 
 # Go workspace file
 go.work
-
-# IDE
-.idea/
-.vscode/
-*.swp
-*.swo
-*~
-
-# OS
-.DS_Store
-Thumbs.db
-
-# Build output
-bin/
-dist/
-build/
-
-# Coverage
-coverage.txt
-coverage.html
-*.coverprofile

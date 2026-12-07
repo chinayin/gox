@@ -1,5 +1,7 @@
 # Log
 
+[中文文档](README_CN.md)
+
 Logging package based on `log/slog` interface.
 
 ## Features
@@ -158,7 +160,7 @@ With Zap: zaplog.New() → zapslog → zap (high-perf)
 
 For complete documentation and advanced usage, see [doc.go](./doc.go) or [pkg.go.dev](https://pkg.go.dev/github.com/chinayin/gox/log)
 
-中文文档请查看 [README_zh.md](./README_zh.md)
+中文文档请查看 [README_CN.md](./README_CN.md)
 
 ## Related Packages
 

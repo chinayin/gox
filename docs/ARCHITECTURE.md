@@ -24,7 +24,7 @@
 |---|---|---|
 | `log` | `log/slog` 薄封装，负责入口初始化、文件句柄管理与 `source` 路径裁剪 | Go 标准库（零第三方依赖） |
 | `log/zap` | 高吞吐日志适配层（`zap` → `slog.Handler`） | `go.uber.org/zap`（存量保留在根模块） |
-| `config` | 统一配置加载管道（默认层 + 文件/远端覆盖源 + 环境变量 + `ref+` 密钥解析 + 校验） | 基于 `knadh/koanf/v2` 薄封装（v1.x 彻底移除 Viper 历史债务），核心层零云 SDK 依赖 |
+| `config` | 统一配置加载管道（默认层 + 文件/远端覆盖源 + 环境变量 + `${<scheme>:<target>}` 密钥解析 + 校验） | 基于 `knadh/koanf/v2` 薄封装（v1.x 彻底移除 Viper 历史债务），核心层零云 SDK 依赖 |
 | `validator` | 结构体校验与中英文翻译封装 | `go-playground/validator/v10` |
 | `idgen` | 统一 ID 生成抽象与 Snowflake 实现 | 零第三方依赖 |
 | `cli` / `cli/cobra` | 统一启动 Banner 与脱敏输出 | `golang.org/x/term`、`spf13/cobra`（存量保留） |
@@ -40,9 +40,9 @@ github.com/chinayin/gox/
 ├── go.mod                      # 根模块：轻量基础核心，零云 SDK 依赖
 ├── log/                        # 标准库 slog 薄封装
 ├── log/zap/                    # zap 适配层（存量）
-├── config/                     # 配置内核：Provider / Resolver 接口与本地加载管线
-├── config/provider/nacos/      # [规划] 独立 go.mod：Nacos 配置提供者
-├── config/resolver/alikms/     # [规划] 独立 go.mod：阿里云 KMS 密钥解析驱动
+├── config/                     # 配置内核：Provider / Resolver 接口、boot.yaml 引导与本地加载管线
+├── config/provider/nacos/      # 独立 go.mod：开源 Nacos & 阿里云 MSE 配置提供者
+├── config/resolver/alikms/     # 独立 go.mod：阿里云 KMS 3.0 密钥解析驱动
 ├── validator/                  # validator/v10 薄封装
 ├── idgen/                      # ID 生成抽象与 Snowflake
 └── cli/                        # CLI 启动输出与 Cobra 适配
@@ -55,7 +55,7 @@ github.com/chinayin/gox/
 ### 2.4 不对外暴露底层第三方配置引擎类型
 
 - `v1.x` 重构 `gox/config` 后**彻底移除 `viper` 及其逃生舱 `GetViper()`**，所有配置能力（默认层、严格键检查、`Provider`/`Resolver`、环境变量映射）全部在 `gox/config` 自身抽象层闭合，不将 `koanf` 或任何底层库类型泄漏到公共 API 契约中。
-- 不新增包级可变全局状态；所有新组件和插件优先支持通过构造器 / Functional Options 显式注入，全局注册表仅作为环境变量自动装配的薄胶水。
+- 不新增包级可变全局状态；所有新组件和插件优先支持通过构造器 / Functional Options 显式注入，全局注册表仅作为 `boot.yaml` 引导装配的薄胶水。
 
 ---
 
@@ -94,7 +94,7 @@ flowchart LR
 
 1. **常驻技术架构文档（长期保留并随演进同步更新）**：
    - `docs/ARCHITECTURE.md`：本文件，记录整体架构边界、模块拓扑与工程原则。
-   - 后续如引入稳定不变的跨包协议（如配置与密钥 `ref+` 规范），可沉淀为独立常驻参考文档。
+   - 后续如引入稳定不变的跨包协议（如 `${<scheme>:<target>}` 占位符规范），可沉淀为独立常驻参考文档。
 2. **中间态功能设计 / 整改追踪文档（功能上线后删除）**：
    - 面向单个特性的设计草案（如 `LOG_CALLER_TRIM_DESIGN.md`、`CONFIG_DEFAULTS_DESIGN.md`）或阶段性整改计划（如 `V1_ROADMAP_STATUS.md`）。
    - **清理规则**：对应功能或阶段全部实现、测试通过、并同步更新至包内 `README.md` / `README_CN.md` 后，**在收尾提交中删除该中间态文档**，避免过时设计文档留在仓内误导后续开发者。
