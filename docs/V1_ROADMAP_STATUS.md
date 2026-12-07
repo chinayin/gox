@@ -95,7 +95,7 @@
 
 ### 阶段 P2（`v1.x` 分支 + 独立子模块）— 阶段 C 独立远端驱动
 
-- [ ] 独立子模块 `config/provider/nacos`（支持自建 `none`/`basic` + 阿里云 MSE RAM/STS，标准库 `net/http`）与 `config/resolver/alikms`（默认 AAP `client_key` + `oidc`/`ram`、相对/绝对 `Prefix`、`ScopedResolver` 去重缓存）。
+- [x] 独立子模块 `config/provider/nacos`（薄封装官方 `nacos-sdk-go/v2`，支持自建开源 + 阿里云 MSE，强制 Fail-Fast）与 `config/resolver/alikms`（薄封装阿里云最新官方 `alibabacloud-secretsmanager-client-go-v2`，支持 AAP `ClientKey`、相对/绝对 `Prefix`、`ScopedResolver` + `singleflight` 去重缓存）及多模块 CI 矩阵。
 
 ---
 

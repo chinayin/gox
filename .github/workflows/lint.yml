@@ -23,7 +23,19 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Run golangci-lint
+      - name: Run golangci-lint (root)
         uses: golangci/golangci-lint-action@v9
         with:
           version-file: .golangci-lint-version
+
+      - name: Run golangci-lint (config/provider/nacos)
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version-file: .golangci-lint-version
+          working-directory: config/provider/nacos
+
+      - name: Run golangci-lint (config/resolver/alikms)
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version-file: .golangci-lint-version
+          working-directory: config/resolver/alikms

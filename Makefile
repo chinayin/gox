@@ -2,7 +2,8 @@
 
 # golangci-lint 版本锁定（随项目走，不依赖全局安装；升级改 .golangci-lint-version 即可）
 GOLANGCI_VERSION := $(shell cat .golangci-lint-version)
-GOLANGCI := ./bin/golangci-lint
+GOLANGCI := $(CURDIR)/bin/golangci-lint
+SUBMODULES := config/provider/nacos config/resolver/alikms
 
 # Default target
 help:
@@ -33,11 +34,19 @@ install-tools: ensure-lint
 test:
 	@echo "Running tests..."
 	@go test -v -race ./...
+	@for mod in $(SUBMODULES); do \
+		echo "Running tests in $$mod..."; \
+		(cd $$mod && go test -v -race ./...) || exit 1; \
+	done
 
 # Run tests with coverage
 coverage:
 	@echo "Running tests with coverage..."
 	@go test -v -race -coverprofile=coverage.txt -covermode=atomic ./...
+	@for mod in $(SUBMODULES); do \
+		echo "Running tests in $$mod..."; \
+		(cd $$mod && go test -v -race ./...) || exit 1; \
+	done
 	@go tool cover -html=coverage.txt -o coverage.html
 	@echo "Coverage report generated: coverage.html"
 
@@ -45,11 +54,19 @@ coverage:
 lint: ensure-lint
 	@echo "Running linter ($(GOLANGCI_VERSION))..."
 	@$(GOLANGCI) run ./...
+	@for mod in $(SUBMODULES); do \
+		echo "Running linter in $$mod..."; \
+		(cd $$mod && $(GOLANGCI) run ./...) || exit 1; \
+	done
 
 # Run linter with auto-fix
 lint-fix: ensure-lint
 	@echo "Running linter with auto-fix ($(GOLANGCI_VERSION))..."
 	@$(GOLANGCI) run --fix ./...
+	@for mod in $(SUBMODULES); do \
+		echo "Running linter with auto-fix in $$mod..."; \
+		(cd $$mod && $(GOLANGCI) run --fix ./...) || exit 1; \
+	done
 
 # Format code
 fmt: lint-fix

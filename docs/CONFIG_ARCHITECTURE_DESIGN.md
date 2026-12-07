@@ -64,13 +64,13 @@ github.com/chinayin/gox/
 │   └── *_test.go                   # 完整单测矩阵 + Benchmark
 │
 ├── config/provider/nacos/          # [独立子模块] 独立 go.mod，tag: config/provider/nacos/v0.1.0
-│   ├── go.mod                      # 基于标准库 net/http 对接 Nacos OpenAPI（零磁盘 I/O、零 SDK 泄漏）
+│   ├── go.mod                      # 薄封装官方 nacos-sdk-go/v2（支持自建开源 + 阿里云 MSE）
 │   ├── nacos.go
 │   └── nacos_test.go
 │
 └── config/resolver/alikms/         # [独立子模块] 独立 go.mod，tag: config/resolver/alikms/v0.1.0
-    ├── go.mod                      # require github.com/chinayin/gox + 阿里云 KMS/credentials SDK
-    ├── alikms.go                   # 共享 KMS(kms-20160105) 与专属 KMS 3.0(AAP ClientKey) + ScopedResolver 去重缓存
+    ├── go.mod                      # 薄封装阿里云最新官方 alibabacloud-secretsmanager-client-go-v2
+    ├── alikms.go                   # 默认 KMS 3.0 AAP ClientKey + Prefix 相对/绝对规则 + ScopedResolver 去重缓存
     └── alikms_test.go
 ```
 
@@ -301,30 +301,20 @@ flowchart TD
 | `config/resolver/alikms` | `CONFIG_KMS_ENDPOINT` | 空 | KMS VPC 内网 Endpoint |
 | `config/resolver/alikms` | `CONFIG_KMS_CLIENT_KEY_FILE` / `PASSWORD` / `CA_FILE` | 空 | `client_key` 模式凭证（同时支持在 Go 结构体/本地配置中显式传入 `alikms.Config`） |
 
-### 6.2 `config/provider/nacos`：标准库 `net/http` 直连 OpenAPI
+### 6.2 `config/provider/nacos`：薄封装官方 `nacos-sdk-go/v2`
 
-- 不引入重型 `nacos-sdk-go/v2`（避免 `CloseClient()` 失败路径阻塞 `#912`、只读容器无 `/tmp` 崩溃、本地脏快照回退及十余 MB 体积膨胀）。
-- 直接使用标准库 `net/http`（~150 行）对接 Nacos OpenAPI：
-  - 原生绑定 `ctx` 超时与取消，支持多节点故障转移与指数退避重试；
-  - **零磁盘 I/O**（免疫只读根文件系统）、**零常驻后台 goroutine**，启动拉完即断开；
-  - 支持 `none`、`basic`（`/nacos/v1/auth/login`）与阿里云 MSE RAM/STS 签名鉴权。
+- 位于独立子模块（不污染 `gox` 根 `go.mod`），直接薄封装官方 `github.com/nacos-group/nacos-sdk-go/v2`，原生同时支持 **自建开源 Nacos（`none` / `basic`）** 与 **阿里云 MSE Nacos（`AccessKey`/`SecretKey` / `RAMRoleName`）**。
+- 薄封装层内置 3 项生产兜底：
+  1. 强制开启 `NotLoadCacheAtStart: true` 与 `DisableUseSnapShot: true`，远端不可达时 Fail-Fast，严禁静默回退旧缓存；
+  2. `CacheDir`/`LogDir` 默认指向 `os.TempDir()` 且可通过 `nacos.Config` 自定义，`LogLevel: "warn"` 避免日志刷屏；
+  3. 单例复用 `IConfigClient`，`Close()` 增加超时保护规避断网阻塞。
 
-### 6.3 `config/resolver/alikms`：阿里云 KMS 3.0 隔离、鉴权与去重最佳实践
+### 6.3 `config/resolver/alikms`：薄封装官方 `alibabacloud-secretsmanager-client-go-v2`
 
-1. **多环境隔离与相对/绝对路径规则（支持配置结构体与环境变量双通道）**：
-   - 支持在 Go 代码/本地配置中通过 `alikms.Config` 显式配置（`Endpoint`、`ClientKeyFile`、`ClientKeyPassword`、`CAFile`、`Prefix` 等），或通过 `CONFIG_KMS_*` 环境变量自动装配。
-   - **相对路径 vs 绝对路径**：`Prefix` 支持任意环境/地域标识（如 `dev`、`uat`、`prod`、`aws-us-dev`、`aws-sg-prod`），留空则原样查找；非空时自动规范尾斜杠，对相对路径（`${kms:db/core/order_rw#AccountPassword}`）拼接前缀，对 `/` 开头绝对路径（`${kms:/shared/ai/ocr#api_key}`）跳过前缀；禁止相对路径包含 `..`。
-   - **安全底线在云端而非环境变量**：通过阿里云 RAM Policy / KMS 3.0 AAP 策略硬性限定各环境仅可访问对应前缀，错配直接 `403 AccessDenied`（Fail-Fast）。
-2. **多环境鉴权策略（默认 `client_key`，支持 ACK OIDC）**：
-   - **`client_key`（默认，适用面最广）**：KMS 3.0 AAP（应用接入点）生成的 `ClientKey` 私钥文件 + 密码 + CA 证书，统一覆盖 ECS / Docker / 私有化 / K8s；
-   - **`oidc`（ACK 集群增强）**：开启 ACK RRSA / OIDC，通过 ServiceAccount 自动换 STS 临时凭据，零静态密钥文件；
-   - **`ram`（共享 KMS / ECS Role）**：走 `credentials-go` 默认凭据链。
-3. **实现 `ScopedResolver`（防 STS 限流 + 批量去重）**：
-   - `alikms.Resolver` 实例长期复用单一 KMS Client 与凭据链；
-   - 每次 `LoadContext` / `Render` 调用 `NewScope()` 创建临时作用域，内部用 `singleflight.Group` 按 `(secretName, versionStage)` 去重（如同一条 DSN 引用 `#AccountName` 和 `#AccountPassword` 只触发 **1 次** KMS RPC），加载完成即 GC 回收；
-   - 从 `ctx.Deadline()` 映射剩余超时到 Tea `RuntimeOptions`，对 `Throttling`/5xx 做带 `ctx` 的指数退避重试，捕获 `*tea.SDKError` 时只输出 `Code` 与 `RequestId`。
-4. **轮转策略（前期极简）**：
-   - 阿里云 KMS 无长连接推送，前期统一走 **启动期拉一次 + RDS 双账号轮转 + Pod 滚动重启**，Go 应用零运行期 KMS 依赖与额外复杂度。
+- 位于独立子模块（不污染 `gox` 根 `go.mod`），选用阿里云持续维护的最新官方 SDK **`alibabacloud-secretsmanager-client-go-v2`**（替代 2023 年停更的 `alibabacloud-dkms-gcs-go-sdk`），底层单一 SDK 即覆盖 `ClientKey` 及未来可扩展的 `ACK OIDC JWT` / `ECS Instance Identity` / `AWS EKS OIDC`。
+- 1. **一期聚焦 `ClientKey` 认证（适用面最广）**：通过 `alikms.Config` 或 `CONFIG_KMS_*` 配置 `Endpoint`、`ClientKeyFile`、`ClientKeyPasswordFile`（或 `ClientKeyPassword`）、`CAFile`、`Prefix`；未来按需扩展 `WithACKOidcJwt` 等无需引入新 SDK。
+- 2. **多环境相对/绝对路径规则**：`Prefix` 支持 `dev`/`uat`/`prod`/`aws-us-dev`/`aws-sg-prod` 或留空；相对路径自动拼接前缀，`/` 开头绝对路径（如 `${kms:/shared/ai/ocr#api_key}`）跳过前缀；禁止 `..` 路径穿越；安全底线由阿里云 AAP/RAM 前缀策略强制兜底。
+- 3. **实现 `ScopedResolver`（单次加载 `singleflight` 去重）**：长期复用单一底层 KMS 客户端，每次 `LoadContext`/`Render` 调 `NewScope()` 创建临时去重作用域，同条 DSN 引用 `#AccountName` + `#AccountPassword` 仅触发 1 次 KMS RPC，加载结束即释放；JSON 提取强制 `UseNumber()`；捕获 `*tea.SDKError` 仅保留 `Code`/`StatusCode` 不泄露原始响应。
 
 ---
 

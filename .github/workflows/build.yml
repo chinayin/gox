@@ -26,7 +26,13 @@ jobs:
           go-version-file: go.mod
 
       - name: Build
-        run: go build -v ./...
+        run: |
+          go build -v ./...
+          (cd config/provider/nacos && go build -v ./...)
+          (cd config/resolver/alikms && go build -v ./...)
 
       - name: Verify modules
-        run: go mod verify
+        run: |
+          go mod verify
+          (cd config/provider/nacos && go mod verify)
+          (cd config/resolver/alikms && go mod verify)
