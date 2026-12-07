@@ -33,15 +33,15 @@
 
 ### 2.2 重驱动与云适配一律独立子 Module
 
-凡依赖云厂商 SDK 或重型外部协议栈的扩展包，必须以**独立子 `go.mod` + 独立 SemVer Tag**（如 `config/source/nacos/v0.1.0`）按需引入：
+凡依赖云厂商 SDK 或重型外部协议栈的扩展包，必须以**独立子 `go.mod` + 独立 SemVer Tag**（如 `config/provider/nacos/v0.1.0`）按需引入：
 
 ```text
 github.com/chinayin/gox/
 ├── go.mod                      # 根模块：轻量基础核心，零云 SDK 依赖
 ├── log/                        # 标准库 slog 薄封装
 ├── log/zap/                    # zap 适配层（存量）
-├── config/                     # 配置内核：Source / Resolver 接口与本地加载管线
-├── config/source/nacos/        # [规划] 独立 go.mod：Nacos 配置源驱动
+├── config/                     # 配置内核：Provider / Resolver 接口与本地加载管线
+├── config/provider/nacos/      # [规划] 独立 go.mod：Nacos 配置提供者
 ├── config/resolver/alikms/     # [规划] 独立 go.mod：阿里云 KMS 密钥解析驱动
 ├── validator/                  # validator/v10 薄封装
 ├── idgen/                      # ID 生成抽象与 Snowflake
@@ -54,7 +54,7 @@ github.com/chinayin/gox/
 
 ### 2.4 不对外暴露底层第三方配置引擎类型
 
-- `v1.x` 重构 `gox/config` 后**彻底移除 `viper` 及其逃生舱 `GetViper()`**，所有配置能力（默认层、严格键检查、`Source`/`Resolver`、环境变量映射）全部在 `gox/config` 自身抽象层闭合，不将 `koanf` 或任何底层库类型泄漏到公共 API 契约中。
+- `v1.x` 重构 `gox/config` 后**彻底移除 `viper` 及其逃生舱 `GetViper()`**，所有配置能力（默认层、严格键检查、`Provider`/`Resolver`、环境变量映射）全部在 `gox/config` 自身抽象层闭合，不将 `koanf` 或任何底层库类型泄漏到公共 API 契约中。
 - 不新增包级可变全局状态；所有新组件和插件优先支持通过构造器 / Functional Options 显式注入，全局注册表仅作为环境变量自动装配的薄胶水。
 
 ---

@@ -125,14 +125,25 @@ func DefaultOptions() Options
 func (l *Logger) Close() error
 ```
 
+### Caller Format Constants
+
+```go
+log.CallerRelative // Default: trim module/repo root prefix (e.g. internal/fetcher/fetcher.go:156)
+log.CallerShort    // Short: keep parent dir + file (e.g. fetcher/fetcher.go:156)
+log.CallerFull     // Full: original Go slog full path (zero trimming overhead)
+```
+
 ### Options
 
 ```go
 type Options struct {
-    Level     string // debug, info, warn, error (case-insensitive)
-    Format    string // json, console (case-insensitive)
-    Output    string // stdout, stderr, /path/to/file
-    AddCaller bool   // include caller source info (true in DefaultOptions)
+    Level        string                                // debug, info, warn, error (case-insensitive)
+    Format       string                                // json, console (case-insensitive)
+    Output       string                                // stdout, stderr, /path/to/file
+    AddCaller    bool                                  // include caller source info (true in DefaultOptions)
+    CallerFormat string                                // relative (default), short, full
+    CallerPrefix string                                // optional explicit prefix to trim
+    ContextAttrs func(ctx context.Context) []slog.Attr // optional ctx extractor (e.g. request_id, trace_id)
 }
 ```
 

@@ -40,8 +40,9 @@ func New(opts Options) (*Logger, error) {
 
 	// 配置 HandlerOptions
 	handlerOpts := &slog.HandlerOptions{
-		Level:     level,
-		AddSource: opts.AddCaller,
+		Level:       level,
+		AddSource:   opts.AddCaller,
+		ReplaceAttr: buildSourceReplacer(opts),
 	}
 
 	// 选择输出
@@ -57,6 +58,8 @@ func New(opts Options) (*Logger, error) {
 	} else {
 		handler = slog.NewTextHandler(writer, handlerOpts)
 	}
+
+	handler = WrapContextHandler(handler, opts.ContextAttrs)
 
 	return &Logger{
 		Logger:  slog.New(handler),

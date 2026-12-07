@@ -125,14 +125,25 @@ func DefaultOptions() Options
 func (l *Logger) Close() error
 ```
 
+### 调用位置路径模式常量
+
+```go
+log.CallerRelative // 默认：裁剪主模块/项目根目录前缀（如 internal/fetcher/fetcher.go:156）
+log.CallerShort    // 极简：仅保留父目录+文件名（如 fetcher/fetcher.go:156）
+log.CallerFull     // 原始：保留 Go slog 默认完整路径（零额外裁剪开销）
+```
+
 ### 配置选项
 
 ```go
 type Options struct {
-    Level     string // debug, info, warn, error（大小写不敏感）
-    Format    string // json, console（大小写不敏感）
-    Output    string // stdout, stderr, /path/to/file
-    AddCaller bool   // 是否添加调用位置信息（DefaultOptions 默认 true）
+    Level        string                                // debug, info, warn, error（大小写不敏感）
+    Format       string                                // json, console（大小写不敏感）
+    Output       string                                // stdout, stderr, /path/to/file
+    AddCaller    bool                                  // 是否添加调用位置信息（DefaultOptions 默认 true）
+    CallerFormat string                                // 调用位置路径模式: relative(默认), short, full
+    CallerPrefix string                                // 可选：显式指定需裁剪的路径前缀
+    ContextAttrs func(ctx context.Context) []slog.Attr // 可选：从 context 提取公共日志字段（如 request_id、trace_id）
 }
 ```
 
