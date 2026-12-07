@@ -3,7 +3,9 @@ package cli
 import (
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 
 	"golang.org/x/term"
@@ -57,6 +59,7 @@ func NewStartupWithAdapter(adapter CommandAdapter) *Startup {
 // WithWriter sets the output writer.
 func (s *Startup) WithWriter(w io.Writer) *Startup {
 	s.writer = w
+	s.useColor = supportsColorFor(w)
 	return s
 }
 
@@ -84,7 +87,8 @@ func (s *Startup) AutoAddFlags(excludeNames ...string) *Startup {
 		excludeMap[name] = true
 	}
 
-	for name, info := range flags {
+	for _, name := range slices.Sorted(maps.Keys(flags)) {
+		info := flags[name]
 		if excludeMap[name] || !info.Changed {
 			continue
 		}
@@ -216,13 +220,22 @@ func FormatFlagValue(info FlagInfo) string {
 
 // supportsColor checks if the terminal supports color output.
 func supportsColor() bool {
+	return supportsColorFor(os.Stdout)
+}
+
+// supportsColorFor 判断目标 writer 是否支持终端颜色输出。
+func supportsColorFor(w io.Writer) bool {
 	if os.Getenv("NO_COLOR") != "" {
 		return false
 	}
 	if os.Getenv("TERM") == "dumb" {
 		return false
 	}
-	return term.IsTerminal(int(os.Stdout.Fd()))
+	f, ok := w.(*os.File)
+	if !ok {
+		return false
+	}
+	return term.IsTerminal(int(f.Fd()))
 }
 
 // getFullCommand 获取完整命令行（敏感参数值已遮蔽）
@@ -263,8 +276,8 @@ func maskSensitiveArgs(args []string) []string {
 			masked[i] = prefix + "=" + maskedValue
 			continue
 		}
-		// --name value 形式：遮蔽下一个非 flag 参数
-		if i+1 < len(masked) && !strings.HasPrefix(masked[i+1], "-") {
+		// --name value 形式：遮蔽紧随其后的参数值（含以 "-" 开头的密码值，遇到 "--" 终止符跳过）
+		if i+1 < len(masked) && masked[i+1] != "--" {
 			masked[i+1] = maskedValue
 			i++
 		}

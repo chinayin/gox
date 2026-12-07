@@ -45,7 +45,7 @@ go get github.com/chinayin/gox
 
 ## Requirements
 
-- Go 1.25 or higher
+- Go 1.26 or higher
 
 ## Usage
 

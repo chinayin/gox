@@ -41,7 +41,7 @@ go get github.com/chinayin/gox
 
 ## 环境要求
 
-- Go 1.25 或更高版本
+- Go 1.26 或更高版本
 
 ## 使用方法
 

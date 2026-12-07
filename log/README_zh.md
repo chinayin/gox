@@ -37,7 +37,7 @@ func main() {
 import zaplog "github.com/chinayin/gox/log/zap"
 
 func main() {
-    logger, err := zaplog.New(log.Options{
+    logger, err := zaplog.NewLogger(log.Options{
         Level:  log.LevelInfo,
         Format: log.FormatJSON,
         Output: log.OutputStdout,
@@ -45,7 +45,8 @@ func main() {
     if err != nil {
         panic(err)
     }
-    
+    defer logger.Close()
+
     logger.Info("应用启动", "端口", 8080)
 }
 ```
@@ -116,18 +117,22 @@ logger, _ := log.New(log.Options{
 ### 核心函数
 
 ```go
-func New(opts Options) (*slog.Logger, error)
+func New(opts Options) (*Logger, error)
 func NewWithHandler(handler slog.Handler) *slog.Logger
+func NewWithCloser(handler slog.Handler, closeFn func() error) *Logger
+func NewNop() *Logger
 func DefaultOptions() Options
+func (l *Logger) Close() error
 ```
 
 ### 配置选项
 
 ```go
 type Options struct {
-    Level  string // debug, info, warn, error
-    Format string // json, console
-    Output string // stdout, stderr, /path/to/file
+    Level     string // debug, info, warn, error（大小写不敏感）
+    Format    string // json, console（大小写不敏感）
+    Output    string // stdout, stderr, /path/to/file
+    AddCaller bool   // 是否添加调用位置信息（DefaultOptions 默认 true）
 }
 ```
 

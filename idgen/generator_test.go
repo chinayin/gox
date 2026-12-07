@@ -185,6 +185,30 @@ func TestSetDefault(t *testing.T) {
 	ResetDefault()
 }
 
+func TestSetDefault_NilDoesNotLockGlobal(t *testing.T) {
+	ResetDefault()
+	defer ResetDefault()
+
+	if err := SetDefault(nil); !errors.Is(err, ErrInvalidGenerator) {
+		t.Fatalf("SetDefault(nil) error = %v, want ErrInvalidGenerator", err)
+	}
+	if got := Default(); got != nil {
+		t.Fatalf("Default() = %v, want nil", got)
+	}
+
+	// 传入 nil 失败后，后续正常初始化必须能成功
+	gen, err := NewSnowflake(1)
+	if err != nil {
+		t.Fatalf("NewSnowflake() error = %v", err)
+	}
+	if err := SetDefault(gen); err != nil {
+		t.Fatalf("SetDefault(gen) after nil error = %v, want nil", err)
+	}
+	if got := Default(); got == nil {
+		t.Fatal("Default() = nil after valid SetDefault")
+	}
+}
+
 func TestDefault(t *testing.T) {
 	// Reset before test
 	ResetDefault()

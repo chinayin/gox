@@ -37,7 +37,7 @@ func main() {
 import zaplog "github.com/chinayin/gox/log/zap"
 
 func main() {
-    logger, err := zaplog.New(log.Options{
+    logger, err := zaplog.NewLogger(log.Options{
         Level:  log.LevelInfo,
         Format: log.FormatJSON,
         Output: log.OutputStdout,
@@ -45,7 +45,8 @@ func main() {
     if err != nil {
         panic(err)
     }
-    
+    defer logger.Close()
+
     logger.Info("application started", "port", 8080)
 }
 ```
@@ -116,18 +117,22 @@ logger, _ := log.New(log.Options{
 ### Core Functions
 
 ```go
-func New(opts Options) (*slog.Logger, error)
+func New(opts Options) (*Logger, error)
 func NewWithHandler(handler slog.Handler) *slog.Logger
+func NewWithCloser(handler slog.Handler, closeFn func() error) *Logger
+func NewNop() *Logger
 func DefaultOptions() Options
+func (l *Logger) Close() error
 ```
 
 ### Options
 
 ```go
 type Options struct {
-    Level  string // debug, info, warn, error
-    Format string // json, console
-    Output string // stdout, stderr, /path/to/file
+    Level     string // debug, info, warn, error (case-insensitive)
+    Format    string // json, console (case-insensitive)
+    Output    string // stdout, stderr, /path/to/file
+    AddCaller bool   // include caller source info (true in DefaultOptions)
 }
 ```
 

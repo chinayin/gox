@@ -20,6 +20,55 @@ func TestNewNode(t *testing.T) {
 	}
 }
 
+func TestNewNodeWithConfig(t *testing.T) {
+	node, err := NewNodeWithConfig(3, NodeConfig{
+		Epoch:    1700000000000,
+		NodeBits: 8,
+		StepBits: 14,
+	})
+	if err != nil {
+		t.Fatalf("NewNodeWithConfig() error = %v", err)
+	}
+	id := node.Generate()
+	if id <= 0 {
+		t.Fatalf("Generate() = %d, want positive", id)
+	}
+
+	if _, err := NewNodeWithConfig(256, NodeConfig{NodeBits: 8, StepBits: 14}); err == nil {
+		t.Fatal("expected error for node exceeding NodeBits")
+	}
+	if _, err := NewNodeWithConfig(0, NodeConfig{NodeBits: 12, StepBits: 12}); err == nil {
+		t.Fatal("expected error when NodeBits+StepBits > 22")
+	}
+}
+
+func TestGenerate_ClockRollback(t *testing.T) {
+	node, err := NewNode(1)
+	if err != nil {
+		t.Fatalf("NewNode() error = %v", err)
+	}
+	first := node.Generate()
+	// 模拟 3ms 时钟回拨（将上次记录时间推前 3ms）
+	node.mu.Lock()
+	node.time += 3
+	node.mu.Unlock()
+
+	second := node.Generate()
+	if second <= first {
+		t.Fatalf("ID after rollback %d should be greater than %d", second, first)
+	}
+}
+
+func TestNegativeID_Base32AndBase58(t *testing.T) {
+	neg := ID(-1)
+	if got := neg.Base32(); got != "" {
+		t.Errorf("ID(-1).Base32() = %q, want empty", got)
+	}
+	if got := neg.Base58(); got != "" {
+		t.Errorf("ID(-1).Base58() = %q, want empty", got)
+	}
+}
+
 // lazy check if Generate will create duplicate IDs
 // would be good to later enhance this with more smarts
 func TestGenerateDuplicateID(t *testing.T) {

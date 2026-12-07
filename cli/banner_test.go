@@ -209,9 +209,14 @@ func TestMaskSensitiveArgs(t *testing.T) {
 			expected: []string{"app", "--config=server.yaml", "--port", "8080"},
 		},
 		{
-			name:     "sensitive flag followed by another flag",
-			args:     []string{"app", "--token", "--verbose"},
-			expected: []string{"app", "--token", "--verbose"},
+			name:     "sensitive flag with dash-prefixed password value masked",
+			args:     []string{"app", "--password", "-mock-pass"},
+			expected: []string{"app", "--password", "******"},
+		},
+		{
+			name:     "sensitive flag followed by double-dash terminator untouched",
+			args:     []string{"app", "--token", "--", "positional"},
+			expected: []string{"app", "--token", "--", "positional"},
 		},
 		{
 			name:     "dsn masked",
@@ -300,6 +305,42 @@ func TestAutoAddFlags_MasksSensitiveValues(t *testing.T) {
 	}
 	if !strings.Contains(output, "app.yaml") {
 		t.Errorf("non-sensitive flag value should be displayed: %s", output)
+	}
+}
+
+func TestAutoAddFlags_DeterministicOrder(t *testing.T) {
+	adapter := &mockAdapter{
+		name:    "TestApp",
+		version: "1.0.0",
+		flags: map[string]FlagInfo{
+			"zeta":  {Name: "zeta", Value: "1", Changed: true, Type: "string"},
+			"alpha": {Name: "alpha", Value: "2", Changed: true, Type: "string"},
+			"mid":   {Name: "mid", Value: "3", Changed: true, Type: "string"},
+		},
+	}
+
+	var buf bytes.Buffer
+	NewStartupWithAdapter(adapter).
+		WithWriter(&buf).
+		AutoAddFlags().
+		Print()
+
+	output := buf.String()
+	alphaIdx := strings.Index(output, "alpha")
+	midIdx := strings.Index(output, "mid")
+	zetaIdx := strings.Index(output, "zeta")
+	if alphaIdx < 0 || midIdx < 0 || zetaIdx < 0 || (alphaIdx >= midIdx || midIdx >= zetaIdx) {
+		t.Errorf("flags not sorted alphabetically: alpha=%d mid=%d zeta=%d\noutput:\n%s", alphaIdx, midIdx, zetaIdx, output)
+	}
+}
+
+func TestWithWriter_DisablesColorForNonTTY(t *testing.T) {
+	var buf bytes.Buffer
+	s := NewStartup("TestApp", "1.0.0")
+	s.useColor = true // 模拟在 TTY 环境下构造后再重定向到 buffer
+	s.WithWriter(&buf)
+	if s.useColor {
+		t.Error("WithWriter(&bytes.Buffer{}) should disable ANSI color")
 	}
 }
 

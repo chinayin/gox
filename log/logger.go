@@ -6,24 +6,30 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 )
 
 // Logger 包装 slog.Logger 并管理资源
 // 实现 io.Closer 接口
 type Logger struct {
 	*slog.Logger
-	cleanup func()
+	closeOnce sync.Once
+	cleanup   func() error
+	closeErr  error
 }
 
 // 确保 Logger 实现 io.Closer 接口
 var _ io.Closer = (*Logger)(nil)
 
-// Close 释放日志资源（如文件句柄）
+// Close 释放日志资源（如文件句柄），幂等且返回关闭错误
 func (l *Logger) Close() error {
-	if l.cleanup != nil {
-		l.cleanup()
-	}
-	return nil
+	l.closeOnce.Do(func() {
+		if l.cleanup != nil {
+			l.closeErr = l.cleanup()
+		}
+	})
+	return l.closeErr
 }
 
 // New 创建 Logger，使用标准库实现
@@ -44,9 +50,9 @@ func New(opts Options) (*Logger, error) {
 		return nil, err
 	}
 
-	// 选择格式
+	// 选择格式（大小写不敏感）
 	var handler slog.Handler
-	if opts.Format == FormatJSON {
+	if strings.EqualFold(strings.TrimSpace(opts.Format), FormatJSON) {
 		handler = slog.NewJSONHandler(writer, handlerOpts)
 	} else {
 		handler = slog.NewTextHandler(writer, handlerOpts)
@@ -64,12 +70,19 @@ func NewWithHandler(handler slog.Handler) *slog.Logger {
 	return slog.New(handler)
 }
 
+// NewWithCloser 使用自定义 Handler 与资源释放函数创建 Logger
+func NewWithCloser(handler slog.Handler, closeFn func() error) *Logger {
+	return &Logger{
+		Logger:  slog.New(handler),
+		cleanup: closeFn,
+	}
+}
+
 // NewNop 返回一个静默的 Logger，所有的日志输出都会被丢弃
 // 常用于单元测试或不想输出日志的场景
 func NewNop() *Logger {
 	return &Logger{
-		Logger:  slog.New(slog.DiscardHandler),
-		cleanup: func() {},
+		Logger: slog.New(slog.DiscardHandler),
 	}
 }
 
@@ -83,12 +96,12 @@ var slogLevelMap = map[string]slog.Level{
 
 // getWriter 根据 Output 获取输出目标
 // 返回 writer, cleanup 函数, error
-func getWriter(output string) (io.Writer, func(), error) {
+func getWriter(output string) (io.Writer, func() error, error) {
 	switch output {
 	case OutputStdout, "":
-		return os.Stdout, func() {}, nil
+		return os.Stdout, nil, nil
 	case OutputStderr:
-		return os.Stderr, func() {}, nil
+		return os.Stderr, nil, nil
 	default:
 		// 确保目录存在
 		if err := EnsureOutputDir(output); err != nil {
@@ -103,16 +116,13 @@ func getWriter(output string) (io.Writer, func(), error) {
 		}
 
 		// 返回文件和 cleanup 函数
-		cleanup := func() {
-			_ = f.Close()
-		}
-		return f, cleanup, nil
+		return f, f.Close, nil
 	}
 }
 
-// parseLevel 解析日志级别
+// parseLevel 解析日志级别（大小写不敏感）
 func parseLevel(level string) slog.Level {
-	if lvl, ok := slogLevelMap[level]; ok {
+	if lvl, ok := slogLevelMap[strings.ToLower(strings.TrimSpace(level))]; ok {
 		return lvl
 	}
 	return slog.LevelInfo

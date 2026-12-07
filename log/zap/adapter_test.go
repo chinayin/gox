@@ -2,6 +2,7 @@ package zap
 
 import (
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/chinayin/gox/log"
@@ -81,9 +82,13 @@ func TestParseLevel(t *testing.T) {
 		expected zapcore.Level
 	}{
 		{"debug", zapcore.DebugLevel},
+		{"DEBUG", zapcore.DebugLevel},
 		{"info", zapcore.InfoLevel},
+		{" INFO ", zapcore.InfoLevel},
 		{"warn", zapcore.WarnLevel},
+		{"WARN", zapcore.WarnLevel},
 		{"error", zapcore.ErrorLevel},
+		{"ERROR", zapcore.ErrorLevel},
 		{"invalid", zapcore.InfoLevel}, // default
 	}
 
@@ -160,5 +165,47 @@ func TestNewHandler_WithFileOutput(t *testing.T) {
 		t.Errorf("directory should be created: %v", err)
 	} else if !info.IsDir() {
 		t.Errorf("%s should be a directory", dirPath)
+	}
+}
+
+func TestNewLogger_FileOutputAndClose(t *testing.T) {
+	tmpDir := t.TempDir()
+	logFile := tmpDir + "/zap/app.log"
+
+	logger, err := NewLogger(log.Options{
+		Level:     "DEBUG",
+		Format:    "JSON",
+		Output:    logFile,
+		AddCaller: true,
+	})
+	if err != nil {
+		t.Fatalf("NewLogger() error = %v", err)
+	}
+
+	logger.Debug("zap message", "k", "v")
+
+	if err := logger.Close(); err != nil {
+		t.Fatalf("first Close() error = %v", err)
+	}
+	if err := logger.Close(); err != nil {
+		t.Fatalf("second Close() error = %v", err)
+	}
+
+	content, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatalf("ReadFile() error = %v", err)
+	}
+	if !strings.Contains(string(content), `"msg":"zap message"`) {
+		t.Errorf("expected JSON log message in file, got: %s", string(content))
+	}
+}
+
+func TestNewLogger_StdoutClose(t *testing.T) {
+	logger, err := NewLogger(log.DefaultOptions())
+	if err != nil {
+		t.Fatalf("NewLogger() error = %v", err)
+	}
+	if err := logger.Close(); err != nil {
+		t.Errorf("Close() on stdout should ignore ENOTTY/EINVAL, got: %v", err)
 	}
 }
