@@ -4,6 +4,7 @@ package zap
 import (
 	"errors"
 	"log/slog"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -43,12 +44,16 @@ func New(opts log.Options) (*slog.Logger, error) {
 }
 
 func buildHandler(opts log.Options) (slog.Handler, func() error, error) {
-	// 1. 选择编码器（大小写不敏感）
+	// 1. 选择编码器（大小写不敏感）并按 CallerFormat 对齐调用路径展示
 	var encoder zapcore.Encoder
 	if strings.EqualFold(strings.TrimSpace(opts.Format), log.FormatJSON) {
-		encoder = zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig())
+		encCfg := zap.NewProductionEncoderConfig()
+		encCfg.EncodeCaller = buildCallerEncoder(opts)
+		encoder = zapcore.NewJSONEncoder(encCfg)
 	} else {
-		encoder = zapcore.NewConsoleEncoder(zap.NewDevelopmentEncoderConfig())
+		encCfg := zap.NewDevelopmentEncoderConfig()
+		encCfg.EncodeCaller = buildCallerEncoder(opts)
+		encoder = zapcore.NewConsoleEncoder(encCfg)
 	}
 
 	// 2. 打开输出目标并保留句柄关闭函数
@@ -85,7 +90,28 @@ func buildHandler(opts log.Options) (slog.Handler, func() error, error) {
 		return syncErr
 	}
 
-	return zapslog.NewHandler(zapLogger.Core(), zapslog.WithCaller(opts.AddCaller)), closeFn, nil
+	var handler slog.Handler = zapslog.NewHandler(zapLogger.Core(), zapslog.WithCaller(opts.AddCaller))
+	handler = log.WrapContextHandler(handler, opts.ContextAttrs)
+	return handler, closeFn, nil
+}
+
+func buildCallerEncoder(opts log.Options) zapcore.CallerEncoder {
+	mode := log.NormalizeCallerFormat(opts.CallerFormat)
+	switch mode {
+	case log.CallerFull:
+		return zapcore.FullCallerEncoder
+	case log.CallerShort:
+		return zapcore.ShortCallerEncoder
+	default:
+		trimmer := log.NewCallerTrimmer(log.CallerRelative, opts.CallerPrefix)
+		return func(caller zapcore.EntryCaller, enc zapcore.PrimitiveArrayEncoder) {
+			if !caller.Defined {
+				enc.AppendString("undefined")
+				return
+			}
+			enc.AppendString(trimmer.Trim(caller.File) + ":" + strconv.Itoa(caller.Line))
+		}
+	}
 }
 
 func isIgnorableSyncErr(err error) bool {

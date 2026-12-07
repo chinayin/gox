@@ -90,7 +90,7 @@
 
 ### 阶段 P1（`v1.x` 分支）— `log` 路径裁剪与 `config` 基于 `koanf` 独立重构
 
-- [ ] `gox/log`：遵循 Go `log/slog` 官方标准落地 caller 裁剪（含 `log/zap` 对齐、`ContextAttrs` 扩展点与 `Benchmark` 门禁）；完成后删除 `docs/LOG_CALLER_TRIM_DESIGN.md`。
+- [x] `gox/log`：遵循 Go `log/slog` 官方标准落地 caller 裁剪（含 `log/zap` 对齐、`ContextAttrs` 扩展点与 `Benchmark` 门禁）；已同步 README 并删除中间态 `docs/LOG_CALLER_TRIM_DESIGN.md`。
 - [ ] `gox/config`：编写独立的 `gox/config` 架构设计文档（结合 `koanf/v2`、`go-kratos`、`otel/confmap`、`vals` 最佳实践），彻底移除 `viper` 与 `GetViper()`，实现无状态管道、`WithDefaultYAML` / `WithOptionalFile` / `WithStrictKeys`、大小写保真、环境变量全量覆盖与泛型 `LoadDirectory[T]`；完成后删除 `docs/CONFIG_DEFAULTS_DESIGN.md`。
 
 ### 阶段 P2（`v1.x` 分支 + 独立子模块）— 插件化远端配置与密钥分发
