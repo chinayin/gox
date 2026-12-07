@@ -5,7 +5,7 @@ go 1.26.0
 require (
 	github.com/alibabacloud-go/kms-20160120/v3 v3.3.1
 	github.com/alibabacloud-go/tea v1.3.10
-	github.com/chinayin/gox v1.0.0
+	github.com/chinayin/gox v1.1.0
 	golang.org/x/sync v0.19.0
 )
 
@@ -46,5 +46,3 @@ require (
 	golang.org/x/net v0.47.0 // indirect
 	gopkg.in/ini.v1 v1.67.0 // indirect
 )
-
-replace github.com/chinayin/gox => ../../..

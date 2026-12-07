@@ -3,7 +3,7 @@ module github.com/chinayin/gox/config/provider/nacos
 go 1.26.0
 
 require (
-	github.com/chinayin/gox v1.0.0
+	github.com/chinayin/gox v1.1.0
 	github.com/nacos-group/nacos-sdk-go/v2 v2.3.6
 )
 
@@ -71,5 +71,3 @@ require (
 	gopkg.in/ini.v1 v1.67.0 // indirect
 	gopkg.in/natefinch/lumberjack.v2 v2.0.0 // indirect
 )
-
-replace github.com/chinayin/gox => ../../..
