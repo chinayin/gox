@@ -57,6 +57,19 @@ github.com/chinayin/gox/
 - `v1.x` 重构 `gox/config` 后**彻底移除 `viper` 及其逃生舱 `GetViper()`**，所有配置能力（默认层、严格键检查、`Provider`/`Resolver`、环境变量映射）全部在 `gox/config` 自身抽象层闭合，不将 `koanf` 或任何底层库类型泄漏到公共 API 契约中。
 - 不新增包级可变全局状态；所有新组件和插件优先支持通过构造器 / Functional Options 显式注入，全局注册表仅作为 `boot.yaml` 引导装配的薄胶水。
 
+### 2.5 多模块发版与 Tag 规范
+
+Go 多模块仓库中，子模块的 Git Tag 必须带相对目录前缀，且发版前**严禁在已打 Tag 的子模块 `go.mod` 中保留本地 `replace`**（Go 工具链拉取外部依赖时会忽略子模块内的 `replace`）：
+
+- **根模块 Tag**：`vX.Y.Z`（如 `v1.1.0`）
+- **子模块 Tag**：`config/provider/nacos/vX.Y.Z`、`config/resolver/alikms/vX.Y.Z`
+- **版本策略**：
+  - 子模块处于早期演进期可独立从 `v0.1.0` 起步（如 `koanf` / `kratos/contrib` / `aws-sdk-go-v2` 模式），仅在自身变更时升级；
+  - 也可在接口稳定后与主模块保持锁步同版本号（如全套 `v1.1.0`，降低团队内部版本对齐心智）。
+- **两阶段发版顺序**：
+  1. 先将改动合入 `main`，更新 `version.go` 并打根模块 Tag（如 `v1.1.0`）；
+  2. 将各子模块 `go.mod` 中的 `github.com/chinayin/gox` 升至该根 Tag、删除 `replace github.com/chinayin/gox => ../../..` 并 `go mod tidy`，提交后再打对应子模块 Tag。
+
 ---
 
 ## 3. 冷热路径性能与稳定性原则
@@ -83,7 +96,7 @@ flowchart LR
   - `idgen`：`Generate()` 严禁出现静默重复 ID 或负数编码越界 panic；时钟回拨必须受控处理。
   - `validator`：翻译器与规则在 `New()` 一次性注册完成，请求期只读无写入锁争用。
 - **冷路径要求**：
-  - `config`：`Loader` 本身无状态污染（单次加载隔离）；支持严格键检查防拼写静默失效；远端拉取必须带 `context.Context` 超时（默认 `10s`）与 Fail-Fast；同一 KMS Secret 单次启动去重缓存；严禁向日志或 Banner 输出明文密钥。
+  - `config`：`Loader` 本身无状态污染（单次加载隔离）；支持严格键检查防拼写静默失效；基础设施引导收敛到可选 `boot.yaml`（`WithBootFile`）；远端拉取必须带 `context.Context` 超时（默认 `10s`），Nacos 默认 Fail-Fast 且开放 `AllowSnapshotFallback` 选项；同一 KMS Secret 单次启动通过 `ScopedResolver` + `singleflight` 去重缓存；解码/校验错误与 `RenderRedacted` 自动脱敏，严禁输出明文密钥。
   - `cli`：输出顺序确定性（排序后输出）；非 TTY writer 自动关闭 ANSI 颜色；敏感参数严格脱敏。
 
 ---
