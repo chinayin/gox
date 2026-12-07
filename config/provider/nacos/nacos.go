@@ -292,12 +292,14 @@ func parseServerAddr(raw string) (constant.ServerConfig, error) {
 		port = parsed
 	}
 
-	return *constant.NewServerConfig(
-		u.Hostname(),
-		port,
+	opts := []constant.ServerOption{
 		constant.WithScheme(u.Scheme),
-		constant.WithContextPath(strings.TrimSuffix(u.Path, "/")),
-	), nil
+	}
+	if ctxPath := strings.TrimSuffix(u.Path, "/"); ctxPath != "" {
+		opts = append(opts, constant.WithContextPath(ctxPath))
+	}
+
+	return *constant.NewServerConfig(u.Hostname(), port, opts...), nil
 }
 
 func normalizeAndValidateConfig(cfg Config) (Config, error) {

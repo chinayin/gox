@@ -3,8 +3,13 @@ package alikms
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	kms20160120 "github.com/alibabacloud-go/kms-20160120/v3/client"
 	"github.com/alibabacloud-go/tea/tea"
@@ -14,14 +19,22 @@ import (
 type mockKMSClient struct {
 	data   map[string]string // key = secretName + "@" + stage
 	err    error
+	delay  time.Duration
+	empty  bool
 	calls  atomic.Int32
 	closed atomic.Int32
 }
 
 func (m *mockKMSClient) GetSecretValue(req *kms20160120.GetSecretValueRequest) (*kms20160120.GetSecretValueResponse, error) {
 	m.calls.Add(1)
+	if m.delay > 0 {
+		time.Sleep(m.delay)
+	}
 	if m.err != nil {
 		return nil, m.err
+	}
+	if m.empty {
+		return &kms20160120.GetSecretValueResponse{Body: &kms20160120.GetSecretValueResponseBody{}}, nil
 	}
 	key := tea.StringValue(req.SecretName) + "@" + tea.StringValue(req.VersionStage)
 	val, ok := m.data[key]
@@ -125,13 +138,17 @@ func TestResolver_WithLoader_DSNInlineAndScopedDedup(t *testing.T) {
 	}
 
 	res, err := NewResolver(Config{ //nolint:gosec // 测试用模拟 ClientKey 配置
-		Endpoint:          "kst-demo.cryptoservice.kms.aliyuncs.com",
+		RegionID:          "cn-hangzhou",
+		Endpoint:          "https://kst-demo.cryptoservice.kms.aliyuncs.com/",
 		ClientKeyFile:     "/tmp/mock-client-key.json",
 		ClientKeyPassword: "mock-client-key-password",
 		Prefix:            "prod",
 	})
 	if err != nil {
 		t.Fatalf("NewResolver() error = %v", err)
+	}
+	if res.cfg.Endpoint != "kst-demo.cryptoservice.kms.aliyuncs.com" {
+		t.Errorf("normalized Endpoint = %q", res.cfg.Endpoint)
 	}
 	res.builder = func(_ Config) (secretClient, func(), error) {
 		return mockClient, nil, nil
@@ -188,6 +205,7 @@ func TestResolver_ErrorSanitizationAndMissingKey(t *testing.T) {
 	}
 
 	res, err := NewResolver(Config{ //nolint:gosec // 测试用模拟 ClientKey 配置
+		RegionID:              "cn-hangzhou",
 		Endpoint:              "kst-demo.cryptoservice.kms.aliyuncs.com",
 		ClientKeyFile:         "/tmp/mock-client-key.json",
 		ClientKeyPasswordFile: "/tmp/mock-pass.txt",
@@ -205,7 +223,7 @@ func TestResolver_ErrorSanitizationAndMissingKey(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for missing secret")
 	}
-	if contains := stringContains(err.Error(), "mock-sensitive-raw-response-body"); contains {
+	if strings.Contains(err.Error(), "mock-sensitive-raw-response-body") {
 		t.Fatalf("SDKError Data leaked in error: %v", err)
 	}
 
@@ -220,23 +238,266 @@ func TestNewResolver_Validation(t *testing.T) {
 	if _, err := NewResolver(Config{}); !errors.Is(err, ErrInvalidConfig) {
 		t.Errorf("empty config error = %v, want ErrInvalidConfig", err)
 	}
-	if _, err := NewResolver(Config{Endpoint: "ep"}); !errors.Is(err, ErrInvalidConfig) {
+	if _, err := NewResolver(Config{Endpoint: "ep", ClientKeyFile: "/a.json", ClientKeyPassword: "mock-password"}); !errors.Is(err, ErrInvalidConfig) {
+		t.Errorf("missing region_id without ca_file error = %v, want ErrInvalidConfig", err)
+	}
+	if _, err := NewResolver(Config{RegionID: "cn-hangzhou", Endpoint: "ep"}); !errors.Is(err, ErrInvalidConfig) {
 		t.Errorf("missing client_key_file error = %v, want ErrInvalidConfig", err)
 	}
-	if _, err := NewResolver(Config{Endpoint: "ep", ClientKeyFile: "/a.json"}); !errors.Is(err, ErrInvalidConfig) {
+	if _, err := NewResolver(Config{RegionID: "cn-hangzhou", Endpoint: "ep", ClientKeyFile: "/a.json"}); !errors.Is(err, ErrInvalidConfig) {
 		t.Errorf("missing password error = %v, want ErrInvalidConfig", err)
 	}
 }
 
-func stringContains(s, sub string) bool {
-	return len(s) >= len(sub) && (s == sub || indexStr(s, sub) >= 0)
+func TestWriteTempPasswordFile_PermissionsAndCleanup(t *testing.T) {
+	path, err := writeTempPasswordFile("mock-temp-password")
+	if err != nil {
+		t.Fatalf("writeTempPasswordFile() error = %v", err)
+	}
+	defer func() { _ = os.Remove(path) }()
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("os.Stat() error = %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Errorf("temp password file perm = %o, want 0600", perm)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || string(raw) != "mock-temp-password" {
+		t.Errorf("temp password content = (%q, %v)", string(raw), err)
+	}
 }
 
-func indexStr(s, sub string) int {
-	for i := 0; i <= len(s)-len(sub); i++ {
-		if s[i:i+len(sub)] == sub {
-			return i
-		}
+func TestNewResolverFromEnv_AndAutoSkip(t *testing.T) {
+	t.Setenv(defaultEnvRegion, "")
+	t.Setenv(defaultEnvEndpoint, "")
+	t.Setenv(defaultEnvCAFile, "")
+	t.Setenv(defaultEnvKeyFile, "")
+	t.Setenv(defaultEnvPassFile, "")
+	t.Setenv(defaultEnvPass, "")
+	t.Setenv(defaultEnvPrefix, "")
+
+	// 未配置 KMS 环境变量时应静默跳过，返回 (nil, nil)
+	skipped, err := newResolverFromEnvIfConfigured()
+	if err != nil || skipped != nil {
+		t.Fatalf("expected (nil, nil) when KMS env unset, got (%v, %v)", skipped, err)
 	}
-	return -1
+
+	t.Setenv(defaultEnvRegion, "cn-beijing")
+	t.Setenv(defaultEnvEndpoint, "https://kst-mock.cryptoservice.kms.aliyuncs.com/")
+	t.Setenv(defaultEnvKeyFile, "/tmp/mock-client-key.json")
+	t.Setenv(defaultEnvPass, "mock-password")
+	t.Setenv(defaultEnvPrefix, "/aws-us-dev/")
+
+	res, err := NewResolverFromEnv()
+	if err != nil {
+		t.Fatalf("NewResolverFromEnv() error = %v", err)
+	}
+	if res.cfg.RegionID != "cn-beijing" || res.cfg.Endpoint != "kst-mock.cryptoservice.kms.aliyuncs.com" || res.prefix != "aws-us-dev/" {
+		t.Errorf("unexpected env resolver config: cfg=%+v prefix=%q", res.cfg, res.prefix)
+	}
+
+	configured, err := newResolverFromEnvIfConfigured()
+	if err != nil || configured == nil {
+		t.Fatalf("newResolverFromEnvIfConfigured() = (%v, %v), want non-nil", configured, err)
+	}
+}
+
+func TestBuildRegionInfo_AllModes(t *testing.T) {
+	withCA := buildRegionInfo(Config{RegionID: "cn-beijing", Endpoint: "kst-mock.cryptoservice.kms.aliyuncs.com", CAFile: "/tmp/ca.pem"})
+	if withCA.CaFilePath != "/tmp/ca.pem" || withCA.Endpoint != "kst-mock.cryptoservice.kms.aliyuncs.com" {
+		t.Errorf("unexpected CA RegionInfo: %+v", withCA)
+	}
+
+	withEP := buildRegionInfo(Config{RegionID: "cn-beijing", Endpoint: "kst-mock.cryptoservice.kms.aliyuncs.com"})
+	if !withEP.Vpc || withEP.Endpoint != "kst-mock.cryptoservice.kms.aliyuncs.com" {
+		t.Errorf("unexpected VPC Endpoint RegionInfo: %+v", withEP)
+	}
+
+	withRegion := buildRegionInfo(Config{RegionID: "cn-hangzhou"})
+	if withRegion.RegionId != "cn-hangzhou" || withRegion.Endpoint != "" {
+		t.Errorf("unexpected RegionID-only RegionInfo: %+v", withRegion)
+	}
+}
+
+func TestDefaultSecretClientBuilder_RealSDKInitAndCleanup(t *testing.T) {
+	dir := t.TempDir()
+	keyPath := filepath.Join(dir, "mock-client-key.json")
+	if err := os.WriteFile(keyPath, []byte(`{"KeyId":"mock-key-id","PrivateKeyData":"mock-p12-base64"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	caPath := filepath.Join(dir, "mock-ca.pem")
+	if err := os.WriteFile(caPath, []byte("-----BEGIN CERTIFICATE-----\nMOCK\n-----END CERTIFICATE-----\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("real SDK Init with built-in CA and temp password cleanup", func(t *testing.T) {
+		client, cleanup, err := defaultSecretClientBuilder(Config{ //nolint:gosec // 测试用模拟凭据
+			RegionID:          "cn-beijing",
+			Endpoint:          "kst-mock.cryptoservice.kms.aliyuncs.com",
+			ClientKeyFile:     keyPath,
+			ClientKeyPassword: "mock-temp-password",
+		})
+		if err != nil {
+			t.Fatalf("defaultSecretClientBuilder() error = %v", err)
+		}
+		if cleanup == nil {
+			t.Fatal("expected non-nil cleanup func for inline password")
+		}
+		if err := client.Close(); err != nil {
+			t.Errorf("client.Close() error = %v", err)
+		}
+		cleanup()
+	})
+
+	t.Run("real SDK Init with explicit CAFile and password file", func(t *testing.T) {
+		passPath := filepath.Join(dir, "mock-pass.txt")
+		if err := os.WriteFile(passPath, []byte("mock-file-password"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		client, cleanup, err := defaultSecretClientBuilder(Config{
+			RegionID:              "cn-beijing",
+			Endpoint:              "kst-mock.cryptoservice.kms.aliyuncs.com",
+			CAFile:                caPath,
+			ClientKeyFile:         keyPath,
+			ClientKeyPasswordFile: passPath,
+		})
+		if err != nil {
+			t.Fatalf("defaultSecretClientBuilder(CAFile) error = %v", err)
+		}
+		if cleanup != nil {
+			t.Error("expected nil cleanup when using ClientKeyPasswordFile")
+		}
+		_ = client.Close()
+	})
+
+	t.Run("real SDK Init fails when client_key_file missing", func(t *testing.T) {
+		_, _, err := defaultSecretClientBuilder(Config{ //nolint:gosec // 测试用模拟凭据
+			RegionID:          "cn-beijing",
+			Endpoint:          "kst-mock.cryptoservice.kms.aliyuncs.com",
+			ClientKeyFile:     filepath.Join(dir, "missing.json"),
+			ClientKeyPassword: "mock-temp-password",
+		})
+		if err == nil {
+			t.Fatal("expected Init() error for missing ClientKeyFile")
+		}
+	})
+}
+
+func TestResolver_LifecycleTimeoutAndEdgeCases(t *testing.T) {
+	mockClient := &mockKMSClient{
+		data: map[string]string{
+			"dev/plain@ACSCurrent":   "mock-raw-secret-token",
+			"dev/scalars@ACSCurrent": `{"enabled":true,"null_val":null}`,
+			"dev/badjson@ACSCurrent": "not-json",
+		},
+	}
+
+	var cleaned atomic.Int32
+	res, err := NewResolver(Config{
+		RegionID:          "cn-beijing",
+		Endpoint:          "kst-mock.cryptoservice.kms.aliyuncs.com",
+		ClientKeyFile:     "/tmp/mock-key.json",
+		ClientKeyPassword: "mock-password",
+		Prefix:            "dev",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.builder = func(_ Config) (secretClient, func(), error) {
+		return mockClient, func() { cleaned.Add(1) }, nil
+	}
+
+	// 验证 scopedResolver.Scheme 与标量提取（纯文本 / bool / null / 非法 JSON）
+	scope := res.NewScope()
+	if scope.Scheme() != "kms" {
+		t.Errorf("scoped Scheme() = %q, want kms", scope.Scheme())
+	}
+	if v, err := scope.Resolve(context.Background(), "plain"); err != nil || v != "mock-raw-secret-token" {
+		t.Errorf("plain resolve = (%q, %v)", v, err)
+	}
+	if v, err := scope.Resolve(context.Background(), "scalars#enabled"); err != nil || v != "true" {
+		t.Errorf("bool resolve = (%q, %v)", v, err)
+	}
+	if _, err := scope.Resolve(context.Background(), "scalars#null_val"); !errors.Is(err, ErrSecretKeyNotFound) {
+		t.Errorf("null key error = %v, want ErrSecretKeyNotFound", err)
+	}
+	if _, err := scope.Resolve(context.Background(), "badjson#key"); !errors.Is(err, ErrSecretKeyNotFound) {
+		t.Errorf("bad json error = %v, want ErrSecretKeyNotFound", err)
+	}
+
+	// 验证单次作用域并发 singleflight 去重
+	slowClient := &mockKMSClient{
+		data:  map[string]string{"dev/shared@ACSCurrent": `{"pw":"mock-concurrent-pw"}`},
+		delay: 20 * time.Millisecond,
+	}
+	resConcurrent, err := NewResolver(Config{
+		RegionID:          "cn-beijing",
+		Endpoint:          "kst-mock.cryptoservice.kms.aliyuncs.com",
+		ClientKeyFile:     "/tmp/mock-key.json",
+		ClientKeyPassword: "mock-password",
+		Prefix:            "dev",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resConcurrent.builder = func(_ Config) (secretClient, func(), error) { return slowClient, nil, nil }
+	sharedScope := resConcurrent.NewScope()
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			got, resolveErr := sharedScope.Resolve(context.Background(), "shared#pw")
+			if resolveErr != nil || got != "mock-concurrent-pw" {
+				t.Errorf("concurrent Resolve() = (%q, %v)", got, resolveErr)
+			}
+		})
+	}
+	wg.Wait()
+	if calls := slowClient.calls.Load(); calls != 1 {
+		t.Errorf("singleflight calls = %d, want 1", calls)
+	}
+
+	// 验证 ctx 超时立即返回
+	timeoutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
+	defer cancel()
+	if _, err := resConcurrent.Resolve(timeoutCtx, "shared#pw"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("timeout error = %v, want DeadlineExceeded", err)
+	}
+
+	// 验证空 SecretData 与普通错误包装
+	emptyRes, _ := NewResolver(Config{
+		RegionID: "cn-beijing", Endpoint: "kst-mock.cryptoservice.kms.aliyuncs.com",
+		ClientKeyFile: "/tmp/mock.json", ClientKeyPassword: "mock-password",
+	})
+	emptyRes.builder = func(_ Config) (secretClient, func(), error) { return &mockKMSClient{empty: true}, nil, nil }
+	if _, err := emptyRes.Resolve(context.Background(), "any"); err == nil {
+		t.Error("expected error for empty SecretData")
+	}
+
+	errRes, _ := NewResolver(Config{
+		RegionID: "cn-beijing", Endpoint: "kst-mock.cryptoservice.kms.aliyuncs.com",
+		ClientKeyFile: "/tmp/mock.json", ClientKeyPassword: "mock-password",
+	})
+	errRes.builder = func(_ Config) (secretClient, func(), error) {
+		return &mockKMSClient{err: errors.New("network dial timeout")}, nil, nil
+	}
+	if _, err := errRes.Resolve(context.Background(), "any"); err == nil || !strings.Contains(err.Error(), "network dial timeout") {
+		t.Errorf("non-SDK error = %v", err)
+	}
+
+	// 验证 Close 幂等与 Close 后拒绝调用
+	if err := res.Close(); err != nil {
+		t.Fatalf("first Close() error = %v", err)
+	}
+	if err := res.Close(); err != nil {
+		t.Fatalf("second Close() error = %v", err)
+	}
+	if mockClient.closed.Load() != 1 || cleaned.Load() != 1 {
+		t.Errorf("close/cleanup counts = (%d, %d), want (1, 1)", mockClient.closed.Load(), cleaned.Load())
+	}
+	if _, err := res.Resolve(context.Background(), "plain"); err == nil {
+		t.Error("expected error after Close()")
+	}
 }

@@ -392,7 +392,7 @@ func extractJSONScalar(rawData, key, secretName string) (string, error) {
 
 func normalizeAndValidateConfig(cfg Config) (Config, error) {
 	cfg.RegionID = strings.TrimSpace(cfg.RegionID)
-	cfg.Endpoint = strings.TrimSpace(cfg.Endpoint)
+	cfg.Endpoint = normalizeEndpoint(cfg.Endpoint)
 	cfg.CAFile = strings.TrimSpace(cfg.CAFile)
 	cfg.ClientKeyFile = strings.TrimSpace(cfg.ClientKeyFile)
 	cfg.ClientKeyPasswordFile = strings.TrimSpace(cfg.ClientKeyPasswordFile)
@@ -400,6 +400,9 @@ func normalizeAndValidateConfig(cfg Config) (Config, error) {
 
 	if cfg.Endpoint == "" && cfg.RegionID == "" {
 		return Config{}, fmt.Errorf("%w: endpoint or region_id is required", ErrInvalidConfig)
+	}
+	if cfg.CAFile == "" && cfg.RegionID == "" {
+		return Config{}, fmt.Errorf("%w: region_id is required when ca_file is empty (needed for built-in CA lookup)", ErrInvalidConfig)
 	}
 	if cfg.ClientKeyFile == "" {
 		return Config{}, fmt.Errorf("%w: client_key_file is required for client_key auth", ErrInvalidConfig)
@@ -411,6 +414,13 @@ func normalizeAndValidateConfig(cfg Config) (Config, error) {
 		return Config{}, fmt.Errorf("%w: invalid prefix %q", ErrInvalidConfig, cfg.Prefix)
 	}
 	return cfg, nil
+}
+
+func normalizeEndpoint(raw string) string {
+	ep := strings.TrimSpace(raw)
+	ep = strings.TrimPrefix(ep, "https://")
+	ep = strings.TrimPrefix(ep, "http://")
+	return strings.TrimRight(ep, "/")
 }
 
 func defaultSecretClientBuilder(cfg Config) (secretClient, func(), error) {

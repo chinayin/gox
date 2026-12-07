@@ -426,6 +426,118 @@ func TestLoader_DottedMapKeysPreserved(t *testing.T) {
 	}
 }
 
+func TestLoader_JSONFile_WithoutLocalFile_AndTagName(t *testing.T) {
+	dir := t.TempDir()
+	mainPath := filepath.Join(dir, "app.json")
+	localPath := filepath.Join(dir, "app.local.json")
+	writeTestFile(t, mainPath, `{"app_name":"json-svc","port":8088,"big_id":9223372036854775800,"ratio":1.5,"enabled":true,"max_uint":42}`)
+	writeTestFile(t, localPath, `{"port":9999}`)
+
+	type jsonTaggedCfg struct {
+		AppName string  `json:"app_name"`
+		Port    int     `json:"port"`
+		BigID   int64   `json:"big_id"`
+		Ratio   float64 `json:"ratio"`
+		Enabled bool    `json:"enabled"`
+		MaxUint uint64  `json:"max_uint"`
+	}
+
+	loader := NewLoader(
+		WithoutEnv(),
+		WithoutLocalFile(),
+		WithTagName("json"),
+		WithStrictKeys(),
+	)
+	var cfg jsonTaggedCfg
+	if err := loader.Load(mainPath, &cfg); err != nil {
+		t.Fatalf("Load(json) error = %v", err)
+	}
+	if cfg.AppName != "json-svc" || cfg.Port != 8088 || cfg.BigID != 9223372036854775800 || cfg.Ratio != 1.5 || !cfg.Enabled || cfg.MaxUint != 42 {
+		t.Errorf("unexpected json config: %+v", cfg)
+	}
+}
+
+type staticMapResolver struct {
+	scheme string
+	values map[string]string
+}
+
+func (r staticMapResolver) Scheme() string { return r.scheme }
+
+func (r staticMapResolver) Resolve(_ context.Context, target string) (string, error) {
+	return r.values[target], nil
+}
+
+func TestLoader_EnvBootstrap_ResolverFactory_AndTimeout(t *testing.T) {
+	// 注册一次性测试用 ResolverFactory（带唯一名称避免与其他测试冲突）
+	RegisterResolverFactory("testboot", func(_ context.Context) (Resolver, error) {
+		return staticMapResolver{scheme: "testboot", values: map[string]string{"k": "mock-boot-val"}}, nil
+	})
+	RegisterResolverFactory("testskip", func(_ context.Context) (Resolver, error) {
+		return nil, nil //nolint:nilnil // 验证 ResolverFactory 返回 (nil, nil) 静默跳过契约
+	})
+
+	t.Setenv("CONFIG_LOAD_TIMEOUT", "5s")
+	type bootCfg struct {
+		Secret string `mapstructure:"secret"`
+	}
+	loader := NewLoader(
+		WithDefaultYAML([]byte("secret: \"${testboot:k}\"\n")),
+		WithOptionalFile(),
+		WithoutEnv(),
+		WithEnvBootstrap(),
+	)
+	var cfg bootCfg
+	if err := loader.LoadContext(context.Background(), "", &cfg); err != nil {
+		t.Fatalf("LoadContext(WithEnvBootstrap) error = %v", err)
+	}
+	if cfg.Secret != "mock-boot-val" {
+		t.Errorf("Secret = %q, want mock-boot-val", cfg.Secret)
+	}
+}
+
+func TestLoader_RenderRedacted_NestedSlicesAndMaps(t *testing.T) {
+	t.Setenv("NESTED_API_KEY", "mock-nested-secret")
+	yamlData := []byte(`
+items:
+  - name: public-node
+    api_token: "mock-plain-token"
+    endpoint: "https://svc?key=${env:NESTED_API_KEY}"
+  - "prefix-${env:NESTED_API_KEY}"
+`)
+	loader := NewLoader(
+		WithDefaultYAML(yamlData),
+		WithOptionalFile(),
+		WithoutEnv(),
+	)
+	rendered, err := loader.Render(context.Background(), "")
+	if err != nil {
+		t.Fatalf("Render() error = %v", err)
+	}
+	if len(rendered) != 1 {
+		t.Fatalf("Render() len = %d, want 1", len(rendered))
+	}
+
+	redacted, err := loader.RenderRedacted(context.Background(), "")
+	if err != nil {
+		t.Fatalf("RenderRedacted() error = %v", err)
+	}
+	items, ok := redacted["items"].([]any)
+	if !ok || len(items) != 2 {
+		t.Fatalf("redacted items = %#v", redacted["items"])
+	}
+	first, ok := items[0].(map[string]any)
+	if !ok {
+		t.Fatalf("items[0] = %#v", items[0])
+	}
+	if first["name"] != "public-node" || first["api_token"] != "******" || first["endpoint"] != "******" {
+		t.Errorf("unexpected redacted map in slice: %#v", first)
+	}
+	if items[1] != "******" {
+		t.Errorf("redacted slice element = %#v, want ******", items[1])
+	}
+}
+
 func BenchmarkLoader_Load(b *testing.B) {
 	dir := b.TempDir()
 	path := filepath.Join(dir, "server.yaml")

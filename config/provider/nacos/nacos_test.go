@@ -81,6 +81,15 @@ func TestBuildClientConfig_SafetyDefaults(t *testing.T) {
 	if servers[0].Scheme != "https" || servers[0].IpAddr != "mse-demo.nacos.aliyuncs.com" || servers[0].Port != 8848 {
 		t.Errorf("unexpected server config: %+v", servers[0])
 	}
+	// 未显式指定路径时必须保留 Nacos SDK 默认 ContextPath "/nacos"，否则真实环境会 404
+	if servers[0].ContextPath != "/nacos" {
+		t.Errorf("ContextPath = %q, want default \"/nacos\"", servers[0].ContextPath)
+	}
+
+	customServers, err := buildServerConfigs([]string{"http://127.0.0.1:8848/custom-nacos/"})
+	if err != nil || customServers[0].ContextPath != "/custom-nacos" {
+		t.Errorf("custom ContextPath = %+v, err = %v", customServers, err)
+	}
 }
 
 func TestProvider_LoadAndClose(t *testing.T) {
@@ -182,5 +191,57 @@ func TestNewProviderFromEnv(t *testing.T) {
 	}
 	if len(p.cfg.Addrs) != 2 || p.cfg.Namespace != "uat" || p.cfg.Timeout != 5*time.Second {
 		t.Errorf("unexpected env config: %+v", p.cfg)
+	}
+	if p.Name() != "nacos:uat/SVC/api.yaml" {
+		t.Errorf("Name() = %q, want %q", p.Name(), "nacos:uat/SVC/api.yaml")
+	}
+}
+
+func TestParseServerAddr_EdgeCases(t *testing.T) {
+	scHTTPS, err := parseServerAddr("https://nacos.internal")
+	if err != nil || scHTTPS.Scheme != "https" || scHTTPS.Port != defaultPort || scHTTPS.ContextPath != "/nacos" {
+		t.Errorf("https default port = (%+v, %v)", scHTTPS, err)
+	}
+	scHTTP, err := parseServerAddr("http://nacos.internal")
+	if err != nil || scHTTP.Scheme != "http" || scHTTP.Port != defaultPort {
+		t.Errorf("http default port = (%+v, %v)", scHTTP, err)
+	}
+	scBare, err := parseServerAddr("10.0.0.1")
+	if err != nil || scBare.Port != 8848 || scBare.IpAddr != "10.0.0.1" {
+		t.Errorf("bare host default port = (%+v, %v)", scBare, err)
+	}
+	if _, err := parseServerAddr("127.0.0.1:notaport"); err == nil {
+		t.Error("expected error for non-numeric port")
+	}
+	if _, err := buildServerConfigs([]string{"127.0.0.1:badport"}); err == nil {
+		t.Error("expected buildServerConfigs error for bad port")
+	}
+	if got := splitCSV(" a , , b , "); len(got) != 2 || got[0] != "a" || got[1] != "b" {
+		t.Errorf("splitCSV() = %v, want [a b]", got)
+	}
+}
+
+func TestProvider_LoadAfterCloseAndEnvBootstrapFailFast(t *testing.T) {
+	p, err := NewProvider(Config{Addrs: []string{"127.0.0.1:8848"}, DataID: "svc.yaml"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.builder = func(_ Config) (configFetcher, error) { return &mockFetcher{content: "a: 1"}, nil }
+	if err := p.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Load(context.Background()); err == nil {
+		t.Error("expected error when Load() called after Close()")
+	}
+
+	// 验证 init() 注册的 nacos factory 在 CONFIG_PROVIDERS=nacos 但缺少必填配置时 Fail-Fast
+	t.Setenv("CONFIG_PROVIDERS", "nacos")
+	t.Setenv("CONFIG_NACOS_ADDR", "")
+	t.Setenv("CONFIG_NACOS_ENDPOINT", "")
+	t.Setenv("CONFIG_NACOS_DATAID", "")
+	loader := config.NewLoader(config.WithOptionalFile(), config.WithoutEnv(), config.WithEnvBootstrap())
+	var out map[string]any
+	if err := loader.LoadContext(context.Background(), "", &out); err == nil {
+		t.Error("expected fail-fast error when CONFIG_PROVIDERS=nacos lacks required env vars")
 	}
 }
