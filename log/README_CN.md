@@ -1,5 +1,7 @@
 # Log
 
+[English](README.md)
+
 基于 `log/slog` 接口的日志包。
 
 ## 特性

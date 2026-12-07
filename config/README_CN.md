@@ -108,8 +108,8 @@ nacos:
 
 ## 可选独立子模块
 
-- [`config/provider/nacos`](provider/nacos/README.md) — 开源自建 Nacos 与阿里云 MSE Nacos（`nacos-sdk-go/v2`）
-- [`config/resolver/alikms`](resolver/alikms/README.md) — 阿里云 KMS 3.0 凭据管家（`alibabacloud-secretsmanager-client-go-v2`）
+- [`config/provider/nacos`](provider/nacos/README_CN.md) — 开源自建 Nacos 与阿里云 MSE Nacos（`nacos-sdk-go/v2`）
+- [`config/resolver/alikms`](resolver/alikms/README_CN.md) — 阿里云 KMS 3.0 凭据管家（`alibabacloud-secretsmanager-client-go-v2`）
 
 ## 进阶选项
 

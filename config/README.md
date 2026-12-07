@@ -1,6 +1,6 @@
 # gox/config
 
-[中文文档](README_zh.md)
+[中文文档](README_CN.md)
 
 Stateless, layered, pluggable configuration loader built on `knadh/koanf/v2` and `go-viper/mapstructure/v2`.
 

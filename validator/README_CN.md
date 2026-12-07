@@ -1,5 +1,7 @@
 # Validator
 
+[English](README.md)
+
 基于 go-playground/validator 的数据验证包，提供统一的验证接口和自定义验证规则，支持多语言。
 
 ## 核心特性

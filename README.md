@@ -1,5 +1,7 @@
 # gox
 
+[中文文档](README_CN.md)
+
 [![Go Reference](https://pkg.go.dev/badge/github.com/chinayin/gox.svg)](https://pkg.go.dev/github.com/chinayin/gox)
 [![Go Report Card](https://goreportcard.com/badge/github.com/chinayin/gox)](https://goreportcard.com/report/github.com/chinayin/gox)
 [![Lint](https://github.com/chinayin/gox/workflows/Lint/badge.svg)](https://github.com/chinayin/gox/actions)
@@ -18,7 +20,9 @@ A collection of production-ready Go utilities: config management, validation, lo
   - Professional startup banners
   - Cobra adapter for auto-extracting CLI parameters
   - Extensible for other CLI frameworks
-- **[config](config/)** - Configuration management utilities
+- **[config](config/)** - Stateless layered configuration loader (`koanf/v2`) with `${<scheme>:<target>}` references and optional `boot.yaml`
+  - **[config/provider/nacos](config/provider/nacos/)** - Independent sub-module for open-source Nacos & Alibaba Cloud MSE Nacos
+  - **[config/resolver/alikms](config/resolver/alikms/)** - Independent sub-module for Alibaba Cloud KMS 3.0 Secrets Manager
 - **[log](log/)** - Logging utilities
 - **[idgen](idgen/)** - Unified ID generation utilities
 - **[validator](validator/)** - Data validation utilities

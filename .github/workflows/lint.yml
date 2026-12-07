@@ -9,17 +9,23 @@ on:
   pull_request:
 
 permissions:
+  contents: read
   checks: write
+
+concurrency:
+  group: lint-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   golangci:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
 
       - name: Set up Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
 
@@ -31,11 +37,11 @@ jobs:
       - name: Run golangci-lint (config/provider/nacos)
         uses: golangci/golangci-lint-action@v9
         with:
-          version-file: .golangci-lint-version
+          version-file: ../../../.golangci-lint-version
           working-directory: config/provider/nacos
 
       - name: Run golangci-lint (config/resolver/alikms)
         uses: golangci/golangci-lint-action@v9
         with:
-          version-file: .golangci-lint-version
+          version-file: ../../../.golangci-lint-version
           working-directory: config/resolver/alikms

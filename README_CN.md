@@ -1,8 +1,12 @@
 # gox
 
+[English](README.md)
+
 [![Go Reference](https://pkg.go.dev/badge/github.com/chinayin/gox.svg)](https://pkg.go.dev/github.com/chinayin/gox)
 [![Go Report Card](https://goreportcard.com/badge/github.com/chinayin/gox)](https://goreportcard.com/report/github.com/chinayin/gox)
-[![CI](https://github.com/chinayin/gox/workflows/CI/badge.svg)](https://github.com/chinayin/gox/actions)
+[![Lint](https://github.com/chinayin/gox/workflows/Lint/badge.svg)](https://github.com/chinayin/gox/actions)
+[![Test](https://github.com/chinayin/gox/workflows/Test/badge.svg)](https://github.com/chinayin/gox/actions)
+[![Build](https://github.com/chinayin/gox/workflows/Build/badge.svg)](https://github.com/chinayin/gox/actions)
 
 生产级 Go 工具集：配置管理、数据验证、日志记录等核心工具，助力高效开发。
 
@@ -14,7 +18,9 @@
   - 专业启动横幅
   - Cobra 适配器自动提取 CLI 参数
   - 可扩展支持其他 CLI 框架
-- **[config](config/)** - 配置管理工具
+- **[config](config/README_CN.md)** - 基于 `koanf/v2` 的无状态分层配置加载器，支持 `${<scheme>:<target>}` 占位符与可选 `boot.yaml`
+  - **[config/provider/nacos](config/provider/nacos/README_CN.md)** - 独立子模块：开源自建与阿里云 MSE Nacos 配置提供者
+  - **[config/resolver/alikms](config/resolver/alikms/README_CN.md)** - 独立子模块：阿里云 KMS 3.0 凭据解析器
 - **[log](log/)** - 日志工具
 - **[idgen](idgen/)** - 统一 ID 生成器
 - **[validator](validator/)** - 数据验证工具
@@ -80,7 +86,3 @@ make check
 ## 贡献
 
 欢迎贡献代码！请随时提交 Pull Request。
-
-## 更新日志
-
-查看 [CHANGELOG.md](./CHANGELOG.md) 了解版本历史。
