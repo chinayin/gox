@@ -91,13 +91,11 @@
 ### 阶段 P1（`v1.x` 分支）— `log` 路径裁剪与 `config` 基于 `koanf` 独立重构
 
 - [x] `gox/log`：遵循 Go `log/slog` 官方标准落地 caller 裁剪（含 `log/zap` 对齐、`ContextAttrs` 扩展点与 `Benchmark` 门禁）；已同步 README 并删除中间态 `docs/LOG_CALLER_TRIM_DESIGN.md`。
-- [ ] `gox/config`：编写独立的 `gox/config` 架构设计文档（结合 `koanf/v2`、`go-kratos`、`otel/confmap`、`vals` 最佳实践），彻底移除 `viper` 与 `GetViper()`，实现无状态管道、`WithDefaultYAML` / `WithOptionalFile` / `WithStrictKeys`、大小写保真、环境变量全量覆盖与泛型 `LoadDirectory[T]`；完成后删除 `docs/CONFIG_DEFAULTS_DESIGN.md`。
+- [x] `gox/config`（阶段 A + 阶段 B）：已彻底移除 `viper`、`creasty/defaults`、`GetViper()` 与 `Defaultable`；基于 `koanf/v2` 落地无状态 `Loader`、`WithDefaultYAML` / `WithOptionalFile` / `WithOverlayFiles` / `WithStrictKeys` / `WithEnvDelimiter`、泛型 `LoadDirectory[T]`、`Render` / `RenderRedacted`、`${<scheme>:<target>}` 单次非递归展开与 `taintedPaths` 报错脱敏、内置 `secretfile`(`os.Root`) & `env` Resolver；已删除 `docs/CONFIG_DEFAULTS_DESIGN.md`。
 
-### 阶段 P2（`v1.x` 分支 + 独立子模块）— 插件化远端配置与密钥分发
+### 阶段 P2（`v1.x` 分支 + 独立子模块）— 阶段 C 独立远端驱动
 
-- [ ] `gox/config` 核心层落地 `Provider` / `Resolver` / `ScopedResolver` 接口、`LoadContext`、内置 `file`(`os.Root`) & `env` Resolver 及统一 `ref+` 递归解析。
-- [ ] 独立子模块 `config/provider/nacos` 与 `config/resolver/alikms`（独立 `go.mod`）。
-- [ ] 独立仓库建设 `cfgctl`（复用 `gox/config` 内核与驱动子模块）。
+- [ ] 独立子模块 `config/provider/nacos`（支持自建 `none`/`basic` + 阿里云 MSE RAM/STS，标准库 `net/http`）与 `config/resolver/alikms`（默认 AAP `client_key` + `oidc`/`ram`、相对/绝对 `Prefix`、`ScopedResolver` 去重缓存）。
 
 ---
 

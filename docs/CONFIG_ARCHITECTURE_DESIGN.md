@@ -295,11 +295,11 @@ flowchart TD
 | `config/provider/nacos` | `CONFIG_NACOS_FORMAT` | `yaml` | `yaml` / `json` |
 | `config/provider/nacos` | `CONFIG_NACOS_AUTH_MODE` | `auto` | `auto`（优先 RAM/STS）/ `basic` / `none` |
 | `config/provider/nacos` | `CONFIG_NACOS_USERNAME` / `PASSWORD` | 空 | 仅 `basic` 模式 |
-| `config/resolver/alikms` | `CONFIG_KMS_MODE` | `shared` | `shared`（共享 KMS OpenAPI）/ `dedicated`（KMS 3.0 专属/软件实例） |
-| `config/resolver/alikms` | `CONFIG_KMS_PREFIX` | 空 | 可选凭据名前缀（如 `prod/`、`uat/`），实现 YAML 零环境硬编码 |
+| `config/resolver/alikms` | `CONFIG_KMS_AUTH_MODE` | `client_key` | `client_key`（默认，KMS 3.0 AAP ClientKey，适用面最广）/ `oidc`（ACK RRSA/OIDC）/ `ram`（ECS RAM Role/默认凭据链） |
+| `config/resolver/alikms` | `CONFIG_KMS_PREFIX` | 空 | 可选凭据名前缀（如 `dev`/`uat`/`prod`/`aws-us-dev`/`aws-sg-prod`）；留空原样查找，`/` 开头绝对路径跳过前缀 |
 | `config/resolver/alikms` | `CONFIG_KMS_REGION` | 空 | 阿里云区域（如 `cn-hangzhou`） |
 | `config/resolver/alikms` | `CONFIG_KMS_ENDPOINT` | 空 | KMS VPC 内网 Endpoint |
-| `config/resolver/alikms` | `CONFIG_KMS_CLIENT_KEY_FILE` / `PASSWORD` / `CA_FILE` | 空 | 仅 `dedicated` 非 ACK（AAP ClientKey）模式使用 |
+| `config/resolver/alikms` | `CONFIG_KMS_CLIENT_KEY_FILE` / `PASSWORD` / `CA_FILE` | 空 | `client_key` 模式凭证（同时支持在 Go 结构体/本地配置中显式传入 `alikms.Config`） |
 
 ### 6.2 `config/provider/nacos`：标准库 `net/http` 直连 OpenAPI
 
@@ -311,14 +311,14 @@ flowchart TD
 
 ### 6.3 `config/resolver/alikms`：阿里云 KMS 3.0 隔离、鉴权与去重最佳实践
 
-1. **多环境隔离与防错配双保险（解决 KMS 无原生 Namespace 问题）**：
-   - 阿里云 KMS 同一实例内所有凭据共享命名空间，支持**单个 KMS 实例多 VPC 绑定**（如 `prod VPC` 与 `dev/uat VPC` 共用 1 个实例，省一半基础实例费）。
-   - 业务 YAML 统一写环境无关的短路径（`${kms:db/core/order_rw#AccountPassword}`），运行时按环境注入 `CONFIG_KMS_PREFIX=prod/` 或 `uat/` 自动拼接。
-   - **安全底线在云端而非环境变量**：通过阿里云 RAM Policy / KMS 3.0 AAP 策略硬性限定 `dev/uat` 角色仅可访问 `secret/dev/*`、`secret/uat/*`，`prod` 角色仅可访问 `secret/prod/*`——即使人为手滑错配 `CONFIG_KMS_PREFIX=prod/`，KMS 服务端直接返回 `403 AccessDenied`（Fail-Fast），绝不可能跨环境串读密钥。
-2. **多环境鉴权最佳实践（按环境零静态 AK 优先）**：
-   - **ACK 容器集群（推荐）**：开启 **RRSA（OIDC）**，Pod 通过 ServiceAccount 绑定 RAM 角色或 KMS 3.0 OIDC AAP，**零 AK、零 ClientKey 文件**；
-   - **ECS 虚拟机（共享 KMS）**：绑定 ECS 实例 RAM Role 自动换 STS 临时凭据，同样零静态 AK；
-   - **KMS 3.0 专属/软件实例 + 非 ACK（ECS / Docker / 私有化）**：按“一应用一 AAP”原则创建应用接入点（AAP），通过 `ClientKey` 文件 + 密码 + CA 证书走 VPC 内网 Endpoint 访问。
+1. **多环境隔离与相对/绝对路径规则（支持配置结构体与环境变量双通道）**：
+   - 支持在 Go 代码/本地配置中通过 `alikms.Config` 显式配置（`Endpoint`、`ClientKeyFile`、`ClientKeyPassword`、`CAFile`、`Prefix` 等），或通过 `CONFIG_KMS_*` 环境变量自动装配。
+   - **相对路径 vs 绝对路径**：`Prefix` 支持任意环境/地域标识（如 `dev`、`uat`、`prod`、`aws-us-dev`、`aws-sg-prod`），留空则原样查找；非空时自动规范尾斜杠，对相对路径（`${kms:db/core/order_rw#AccountPassword}`）拼接前缀，对 `/` 开头绝对路径（`${kms:/shared/ai/ocr#api_key}`）跳过前缀；禁止相对路径包含 `..`。
+   - **安全底线在云端而非环境变量**：通过阿里云 RAM Policy / KMS 3.0 AAP 策略硬性限定各环境仅可访问对应前缀，错配直接 `403 AccessDenied`（Fail-Fast）。
+2. **多环境鉴权策略（默认 `client_key`，支持 ACK OIDC）**：
+   - **`client_key`（默认，适用面最广）**：KMS 3.0 AAP（应用接入点）生成的 `ClientKey` 私钥文件 + 密码 + CA 证书，统一覆盖 ECS / Docker / 私有化 / K8s；
+   - **`oidc`（ACK 集群增强）**：开启 ACK RRSA / OIDC，通过 ServiceAccount 自动换 STS 临时凭据，零静态密钥文件；
+   - **`ram`（共享 KMS / ECS Role）**：走 `credentials-go` 默认凭据链。
 3. **实现 `ScopedResolver`（防 STS 限流 + 批量去重）**：
    - `alikms.Resolver` 实例长期复用单一 KMS Client 与凭据链；
    - 每次 `LoadContext` / `Render` 调用 `NewScope()` 创建临时作用域，内部用 `singleflight.Group` 按 `(secretName, versionStage)` 去重（如同一条 DSN 引用 `#AccountName` 和 `#AccountPassword` 只触发 **1 次** KMS RPC），加载完成即 GC 回收；
