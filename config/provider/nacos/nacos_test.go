@@ -3,6 +3,8 @@ package nacos
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -12,19 +14,28 @@ import (
 )
 
 type mockFetcher struct {
-	content string
-	err     error
-	delay   time.Duration
-	closed  atomic.Int32
-	lastReq vo.ConfigParam
+	content   string
+	byDataID  map[string]string
+	err       error
+	delay     time.Duration
+	closed    atomic.Int32
+	lastReq   vo.ConfigParam
+	callCount atomic.Int32
 }
 
 func (m *mockFetcher) GetConfig(param vo.ConfigParam) (string, error) {
+	m.callCount.Add(1)
 	m.lastReq = param
 	if m.delay > 0 {
 		time.Sleep(m.delay)
 	}
-	return m.content, m.err
+	if m.err != nil {
+		return "", m.err
+	}
+	if m.byDataID != nil {
+		return m.byDataID[param.DataId], nil
+	}
+	return m.content, nil
 }
 
 func (m *mockFetcher) CloseClient() {
@@ -37,6 +48,9 @@ func TestNewProvider_Validation(t *testing.T) {
 	}
 	if _, err := NewProvider(Config{Addrs: []string{"127.0.0.1:8848"}}); !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("missing data_id error = %v, want ErrInvalidConfig", err)
+	}
+	if _, err := NewProvider(Config{Addrs: []string{"127.0.0.1:8848"}, DataIDs: []string{"a.yaml", "b.yaml"}}); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("multiple data_ids in NewProvider error = %v, want ErrInvalidConfig", err)
 	}
 
 	p, err := NewProvider(Config{
@@ -51,8 +65,8 @@ func TestNewProvider_Validation(t *testing.T) {
 	}
 }
 
-func TestBuildClientConfig_SafetyDefaults(t *testing.T) {
-	cfg, err := normalizeAndValidateConfig(Config{
+func TestBuildClientConfig_SafetyDefaultsAndSnapshotOption(t *testing.T) {
+	cfg, _, err := normalizeAndValidateConfig(Config{
 		Addrs:       []string{"https://mse-demo.nacos.aliyuncs.com:8848"},
 		Namespace:   "prod-ns",
 		DataID:      "order-svc.yaml",
@@ -68,10 +82,30 @@ func TestBuildClientConfig_SafetyDefaults(t *testing.T) {
 
 	cc := buildClientConfig(cfg)
 	if !cc.NotLoadCacheAtStart || !cc.DisableUseSnapShot {
-		t.Fatal("expected NotLoadCacheAtStart=true and DisableUseSnapShot=true for fail-fast safety")
+		t.Fatal("expected NotLoadCacheAtStart=true and DisableUseSnapShot=true by default")
 	}
 	if cc.NamespaceId != "prod-ns" || cc.AccessKey != "mock-ak" || cc.Username != "mock-user" {
 		t.Errorf("unexpected client config fields: %+v", cc)
+	}
+
+	// 验证显式开启 AllowSnapshotFallback 与自定义 CacheDir/LogDir
+	cfgFallback, _, err := normalizeAndValidateConfig(Config{
+		Addrs:                 []string{"127.0.0.1:8848"},
+		DataID:                "order-svc.yaml",
+		AllowSnapshotFallback: true,
+		CacheDir:              "/tmp/custom-nacos-cache",
+		LogDir:                "/tmp/custom-nacos-log",
+		LogLevel:              "error",
+	})
+	if err != nil {
+		t.Fatalf("normalizeAndValidateConfig(fallback) error = %v", err)
+	}
+	ccFallback := buildClientConfig(cfgFallback)
+	if ccFallback.NotLoadCacheAtStart || ccFallback.DisableUseSnapShot {
+		t.Fatal("expected snapshot fallback enabled when AllowSnapshotFallback=true")
+	}
+	if ccFallback.CacheDir != "/tmp/custom-nacos-cache" || ccFallback.LogDir != "/tmp/custom-nacos-log" || ccFallback.LogLevel != "error" {
+		t.Errorf("unexpected custom dirs/level: %+v", ccFallback)
 	}
 
 	servers, err := buildServerConfigs(cfg.Addrs)
@@ -106,7 +140,11 @@ func TestProvider_LoadAndClose(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewProvider() error = %v", err)
 	}
-	p.builder = func(_ Config) (configFetcher, error) { return fetcher, nil }
+	p.shared.builder = func(_ Config) (configFetcher, error) { return fetcher, nil }
+
+	if p.Name() != "nacos:prod/APP_GROUP/server.yaml" {
+		t.Errorf("Name() = %q", p.Name())
+	}
 
 	type appCfg struct {
 		Server struct {
@@ -132,7 +170,7 @@ func TestProvider_LoadAndClose(t *testing.T) {
 		t.Errorf("unexpected Nacos fetch param: %+v", fetcher.lastReq)
 	}
 
-	// 验证幂等关闭
+	// 验证幂等关闭与关闭后拒绝加载
 	if err := p.Close(); err != nil {
 		t.Fatalf("Close() error = %v", err)
 	}
@@ -142,6 +180,71 @@ func TestProvider_LoadAndClose(t *testing.T) {
 	if fetcher.closed.Load() != 1 {
 		t.Errorf("CloseClient() called %d times, want 1", fetcher.closed.Load())
 	}
+	if _, err := p.Load(context.Background()); err == nil {
+		t.Error("expected error when Load() called after Close()")
+	}
+}
+
+func TestNewProviders_MultiDataIDsSharedClientAndMergeOrder(t *testing.T) {
+	var builderCalls atomic.Int32
+	fetcher := &mockFetcher{
+		byDataID: map[string]string{
+			"common.yaml":   "app:\n  name: base\n  port: 8080\n",
+			"override.json": `{"app":{"port":9090}}`,
+		},
+	}
+
+	ps, err := NewProviders(Config{
+		Addrs:   []string{"127.0.0.1:8848"},
+		DataIDs: []string{"common.yaml", "override.json"},
+	})
+	if err != nil {
+		t.Fatalf("NewProviders() error = %v", err)
+	}
+	if len(ps) != 2 {
+		t.Fatalf("len(ps) = %d, want 2", len(ps))
+	}
+	if ps[0].Format() != config.FormatYAML || ps[1].Format() != config.FormatJSON {
+		t.Errorf("formats = (%q, %q), want (yaml, json)", ps[0].Format(), ps[1].Format())
+	}
+	ps[0].shared.builder = func(_ Config) (configFetcher, error) {
+		builderCalls.Add(1)
+		return fetcher, nil
+	}
+
+	type svcCfg struct {
+		App struct {
+			Name string `mapstructure:"name"`
+			Port int    `mapstructure:"port"`
+		} `mapstructure:"app"`
+	}
+	loader := config.NewLoader(
+		config.WithOptionalFile(),
+		config.WithoutEnv(),
+		config.WithProvider(ps[0], ps[1]),
+		config.WithStrictKeys(),
+	)
+	var cfg svcCfg
+	if err := loader.LoadContext(context.Background(), "", &cfg); err != nil {
+		t.Fatalf("LoadContext() error = %v", err)
+	}
+	if cfg.App.Name != "base" || cfg.App.Port != 9090 {
+		t.Errorf("merged multi-data-id cfg = %+v, want (base, 9090)", cfg.App)
+	}
+	// 多个 data_ids 复用单一底层客户端
+	if builderCalls.Load() != 1 {
+		t.Errorf("builderCalls = %d, want 1", builderCalls.Load())
+	}
+
+	// 关闭第一个 Provider 不应释放底层连接；关闭最后一个才释放
+	_ = ps[0].Close()
+	if fetcher.closed.Load() != 0 {
+		t.Fatalf("shared client closed early: %d", fetcher.closed.Load())
+	}
+	_ = ps[1].Close()
+	if fetcher.closed.Load() != 1 {
+		t.Fatalf("shared client close count = %d, want 1", fetcher.closed.Load())
+	}
 }
 
 func TestProvider_EmptyAndTimeout(t *testing.T) {
@@ -150,7 +253,7 @@ func TestProvider_EmptyAndTimeout(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		p.builder = func(_ Config) (configFetcher, error) { return &mockFetcher{content: "   "}, nil }
+		p.shared.builder = func(_ Config) (configFetcher, error) { return &mockFetcher{content: "   "}, nil }
 
 		_, err = p.Load(context.Background())
 		if !errors.Is(err, ErrEmptyContent) {
@@ -163,7 +266,7 @@ func TestProvider_EmptyAndTimeout(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		p.builder = func(_ Config) (configFetcher, error) {
+		p.shared.builder = func(_ Config) (configFetcher, error) {
 			return &mockFetcher{delay: 300 * time.Millisecond, content: "ok: true"}, nil
 		}
 
@@ -174,27 +277,6 @@ func TestProvider_EmptyAndTimeout(t *testing.T) {
 			t.Fatalf("expected DeadlineExceeded, got %v", err)
 		}
 	})
-}
-
-func TestNewProviderFromEnv(t *testing.T) {
-	t.Setenv("CONFIG_NACOS_ADDR", "127.0.0.1:8848, 127.0.0.2:8848")
-	t.Setenv("CONFIG_NACOS_NAMESPACE", "uat")
-	t.Setenv("CONFIG_NACOS_GROUP", "SVC")
-	t.Setenv("CONFIG_NACOS_DATAID", "api.yaml")
-	t.Setenv("CONFIG_NACOS_USERNAME", "mock-user")
-	t.Setenv("CONFIG_NACOS_PASSWORD", "mock-password")
-	t.Setenv("CONFIG_NACOS_TIMEOUT", "5s")
-
-	p, err := NewProviderFromEnv()
-	if err != nil {
-		t.Fatalf("NewProviderFromEnv() error = %v", err)
-	}
-	if len(p.cfg.Addrs) != 2 || p.cfg.Namespace != "uat" || p.cfg.Timeout != 5*time.Second {
-		t.Errorf("unexpected env config: %+v", p.cfg)
-	}
-	if p.Name() != "nacos:uat/SVC/api.yaml" {
-		t.Errorf("Name() = %q, want %q", p.Name(), "nacos:uat/SVC/api.yaml")
-	}
 }
 
 func TestParseServerAddr_EdgeCases(t *testing.T) {
@@ -216,32 +298,23 @@ func TestParseServerAddr_EdgeCases(t *testing.T) {
 	if _, err := buildServerConfigs([]string{"127.0.0.1:badport"}); err == nil {
 		t.Error("expected buildServerConfigs error for bad port")
 	}
-	if got := splitCSV(" a , , b , "); len(got) != 2 || got[0] != "a" || got[1] != "b" {
-		t.Errorf("splitCSV() = %v, want [a b]", got)
-	}
 }
 
-func TestProvider_LoadAfterCloseAndEnvBootstrapFailFast(t *testing.T) {
-	p, err := NewProvider(Config{Addrs: []string{"127.0.0.1:8848"}, DataID: "svc.yaml"})
-	if err != nil {
+func TestBootFileFactory_InvalidSectionFailsFast(t *testing.T) {
+	dir := t.TempDir()
+	bootPath := filepath.Join(dir, "boot.yaml")
+	// 缺少 data_id/data_ids 且包含非法拼写键均应 Fail-Fast
+	if err := os.WriteFile(bootPath, []byte("nacos:\n  addrs: [\"127.0.0.1:8848\"]\n"), 0o600); err != nil {
 		t.Fatal(err)
-	}
-	p.builder = func(_ Config) (configFetcher, error) { return &mockFetcher{content: "a: 1"}, nil }
-	if err := p.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := p.Load(context.Background()); err == nil {
-		t.Error("expected error when Load() called after Close()")
 	}
 
-	// 验证 init() 注册的 nacos factory 在 CONFIG_PROVIDERS=nacos 但缺少必填配置时 Fail-Fast
-	t.Setenv("CONFIG_PROVIDERS", "nacos")
-	t.Setenv("CONFIG_NACOS_ADDR", "")
-	t.Setenv("CONFIG_NACOS_ENDPOINT", "")
-	t.Setenv("CONFIG_NACOS_DATAID", "")
-	loader := config.NewLoader(config.WithOptionalFile(), config.WithoutEnv(), config.WithEnvBootstrap())
-	var out map[string]any
+	loader := config.NewLoader(
+		config.WithOptionalFile(),
+		config.WithoutEnv(),
+		config.WithBootFile(bootPath),
+	)
+	var out struct{}
 	if err := loader.LoadContext(context.Background(), "", &out); err == nil {
-		t.Error("expected fail-fast error when CONFIG_PROVIDERS=nacos lacks required env vars")
+		t.Error("expected fail-fast error when boot.yaml nacos section misses data_id")
 	}
 }

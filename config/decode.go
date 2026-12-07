@@ -9,6 +9,12 @@ import (
 	"github.com/go-viper/mapstructure/v2"
 )
 
+// DecodeMap 将配置子节 map 严格反序列化到目标结构体指针（支持 time.Duration、逗号切片与严格键校验）。
+// 供 ProviderFactory / ResolverFactory 在解析 boot.yaml 对应区块时复用，避免子模块重复配置解码器。
+func DecodeMap(raw map[string]any, target any) error {
+	return decodeMapToStruct(raw, target, defaultTagName, true)
+}
+
 // decodeMapToStruct 使用严格 mapstructure/v2 配置将配置树解码到目标结构体指针。
 // - ZeroFields: true，杜绝复用非零结构体时切片或字段残留脏值；
 // - WeaklyTypedInput: false，杜绝 -1 溢出 MaxUint64、{} 转切片、bool 转 "1" 等隐蔽退化；

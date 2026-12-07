@@ -38,7 +38,7 @@ type loaderConfig struct {
 	resolvers         []Resolver
 	fileResolverRoots []string
 	allowEnvRef       bool
-	envBootstrap      bool
+	bootFile          string
 	timeout           time.Duration
 }
 
@@ -171,10 +171,14 @@ func WithAllowEnvRef(allow bool) Option {
 	}
 }
 
-// WithEnvBootstrap 开启基于引导环境变量（CONFIG_PROVIDERS / CONFIG_TIMEOUT）的自动装配。
-func WithEnvBootstrap() Option {
+// WithBootFile 指定可选的独立基础设施引导文件（如 "config/boot.yaml"），用于声明 Nacos / KMS 等插件配置。
+//   - 若文件不存在则静默跳过，项目退化为纯本地配置加载；
+//   - 若文件存在，则按同名规则自动合并 <name>.local.<ext>（除非启用 WithoutLocalFile），
+//     并支持内置 ${env:...} / ${secretfile:...} 占位符、enabled: false 开关与标准环境变量覆写；
+//   - 使用完毕后请调用 Loader.Close() 释放引导创建的远端客户端与临时文件。
+func WithBootFile(path string) Option {
 	return func(c *loaderConfig) {
-		c.envBootstrap = true
+		c.bootFile = strings.TrimSpace(path)
 	}
 }
 

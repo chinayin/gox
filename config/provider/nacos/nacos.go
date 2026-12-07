@@ -27,24 +27,26 @@ const (
 )
 
 // Config 定义 Nacos Provider 连接与拉取配置。
-// 支持自建开源 Nacos（Addrs + Username/Password）与阿里云 MSE Nacos（Endpoint/Addrs + AccessKey/SecretKey/RamRoleName）。
+// 支持自建开源 Nacos（Addrs + Username/Password）与阿里云 MSE Nacos（Endpoint/Addrs + AccessKey/SecretKey/RAMRoleName）。
 type Config struct {
-	Addrs       []string      `mapstructure:"addrs"`         // 服务地址列表（如 "127.0.0.1:8848" 或 "https://mse-xxx.nacos.aliyuncs.com:8848"）
-	Endpoint    string        `mapstructure:"endpoint"`      // 可选：阿里云 MSE Endpoint（与 Addrs 二选一）
-	RegionID    string        `mapstructure:"region_id"`     // 可选：阿里云 MSE 区域 ID（如 "cn-hangzhou"）
-	Namespace   string        `mapstructure:"namespace"`     // Nacos Namespace ID
-	Group       string        `mapstructure:"group"`         // Nacos Group，默认 DEFAULT_GROUP
-	DataID      string        `mapstructure:"data_id"`       // Nacos DataID（必填）
-	Format      config.Format `mapstructure:"format"`        // 载荷格式：yaml(默认) / json
-	Username    string        `mapstructure:"username"`      // 自建 Nacos basic 鉴权用户名
-	Password    string        `mapstructure:"password"`      // 自建 Nacos basic 鉴权密码
-	AccessKey   string        `mapstructure:"access_key"`    // 阿里云 MSE AccessKey
-	SecretKey   string        `mapstructure:"secret_key"`    // 阿里云 MSE SecretKey
-	RAMRoleName string        `mapstructure:"ram_role_name"` // 阿里云 ECS RAM Role 名称
-	Timeout     time.Duration `mapstructure:"timeout"`       // SDK 请求超时，默认 10s
-	CacheDir    string        `mapstructure:"cache_dir"`     // SDK 缓存目录，默认 os.TempDir()/gox-nacos-cache
-	LogDir      string        `mapstructure:"log_dir"`       // SDK 日志目录，默认 os.TempDir()/gox-nacos-log
-	LogLevel    string        `mapstructure:"log_level"`     // SDK 日志级别，默认 warn
+	Addrs                 []string      `mapstructure:"addrs"`                   // 服务地址列表（如 "127.0.0.1:8848" 或 "https://mse-xxx.nacos.aliyuncs.com:8848"）
+	Endpoint              string        `mapstructure:"endpoint"`                // 可选：阿里云 MSE Endpoint（与 Addrs 二选一）
+	RegionID              string        `mapstructure:"region_id"`               // 可选：阿里云 MSE 区域 ID（如 "cn-hangzhou"）
+	Namespace             string        `mapstructure:"namespace"`               // Nacos Namespace ID
+	Group                 string        `mapstructure:"group"`                   // Nacos Group，默认 DEFAULT_GROUP
+	DataID                string        `mapstructure:"data_id"`                 // 单配置 DataID（与 DataIDs 二选一或组合使用）
+	DataIDs               []string      `mapstructure:"data_ids"`                // 多配置 DataID 列表（按顺序从低到高深合并）
+	Format                config.Format `mapstructure:"format"`                  // 可选：强制指定格式（yaml / json）；留空按 DataID 后缀推断，默认 yaml
+	Username              string        `mapstructure:"username"`                // 自建 Nacos basic 鉴权用户名
+	Password              string        `mapstructure:"password"`                // 自建 Nacos basic 鉴权密码
+	AccessKey             string        `mapstructure:"access_key"`              // 阿里云 MSE AccessKey
+	SecretKey             string        `mapstructure:"secret_key"`              // 阿里云 MSE SecretKey
+	RAMRoleName           string        `mapstructure:"ram_role_name"`           // 阿里云 ECS RAM Role 名称
+	Timeout               time.Duration `mapstructure:"timeout"`                 // SDK 请求超时，默认 10s
+	AllowSnapshotFallback bool          `mapstructure:"allow_snapshot_fallback"` // 是否允许 Nacos 不可达时回退读取本地磁盘快照；默认 false（K8s 场景推荐 Fail-Fast）
+	CacheDir              string        `mapstructure:"cache_dir"`               // SDK 缓存/快照目录，默认 os.TempDir()/gox-nacos-cache
+	LogDir                string        `mapstructure:"log_dir"`                 // SDK 日志目录，默认 os.TempDir()/gox-nacos-log
+	LogLevel              string        `mapstructure:"log_level"`               // SDK 日志级别，默认 warn
 }
 
 // configFetcher 抽象官方 IConfigClient 的最小接口，便于离线单元测试。
@@ -55,130 +57,50 @@ type configFetcher interface {
 
 type clientBuilder func(cfg Config) (configFetcher, error)
 
-// Provider 基于官方 nacos-sdk-go/v2 实现 config.Provider 与 io.Closer。
-type Provider struct {
+// sharedClient 供同一组多 data_ids Provider 复用单一底层 Nacos 连接，并在最后一个 Provider 关闭时释放。
+type sharedClient struct {
 	cfg     Config
 	builder clientBuilder
 
 	mu     sync.Mutex
+	refs   int
 	client configFetcher
 	closed bool
 }
 
-var (
-	_ config.Provider = (*Provider)(nil)
-	_ io.Closer       = (*Provider)(nil)
-)
+func (s *sharedClient) getOrCreate() (configFetcher, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
-func init() {
-	config.RegisterProviderFactory("nacos", func(_ context.Context) (config.Provider, error) {
-		return NewProviderFromEnv()
-	})
-}
+	if s.closed {
+		return nil, fmt.Errorf("gox/config/provider/nacos: provider already closed")
+	}
+	if s.client != nil {
+		return s.client, nil
+	}
 
-// NewProvider 使用显式 Config 创建 Nacos 配置提供者。
-func NewProvider(cfg Config) (*Provider, error) {
-	normalized, err := normalizeAndValidateConfig(cfg)
+	client, err := s.builder(s.cfg)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("gox/config/provider/nacos: init client: %w", err)
 	}
-	return &Provider{
-		cfg:     normalized,
-		builder: defaultClientBuilder,
-	}, nil
+	s.client = client
+	return client, nil
 }
 
-// NewProviderFromEnv 从 CONFIG_NACOS_* 环境变量读取配置并创建 Nacos Provider。
-func NewProviderFromEnv() (*Provider, error) {
-	cfg := Config{
-		Addrs:       splitCSV(os.Getenv("CONFIG_NACOS_ADDR")),
-		Endpoint:    strings.TrimSpace(os.Getenv("CONFIG_NACOS_ENDPOINT")),
-		RegionID:    strings.TrimSpace(os.Getenv("CONFIG_NACOS_REGION")),
-		Namespace:   strings.TrimSpace(os.Getenv("CONFIG_NACOS_NAMESPACE")),
-		Group:       strings.TrimSpace(os.Getenv("CONFIG_NACOS_GROUP")),
-		DataID:      strings.TrimSpace(os.Getenv("CONFIG_NACOS_DATAID")),
-		Format:      config.Format(strings.ToLower(strings.TrimSpace(os.Getenv("CONFIG_NACOS_FORMAT")))),
-		Username:    strings.TrimSpace(os.Getenv("CONFIG_NACOS_USERNAME")),
-		Password:    os.Getenv("CONFIG_NACOS_PASSWORD"),
-		AccessKey:   strings.TrimSpace(os.Getenv("CONFIG_NACOS_ACCESS_KEY")),
-		SecretKey:   os.Getenv("CONFIG_NACOS_SECRET_KEY"),
-		RAMRoleName: strings.TrimSpace(os.Getenv("CONFIG_NACOS_RAM_ROLE")),
-		CacheDir:    strings.TrimSpace(os.Getenv("CONFIG_NACOS_CACHE_DIR")),
-		LogDir:      strings.TrimSpace(os.Getenv("CONFIG_NACOS_LOG_DIR")),
-		LogLevel:    strings.TrimSpace(os.Getenv("CONFIG_NACOS_LOG_LEVEL")),
+func (s *sharedClient) release() {
+	s.mu.Lock()
+	s.refs--
+	if s.refs > 0 || s.closed {
+		s.mu.Unlock()
+		return
 	}
-	if rawTimeout := strings.TrimSpace(os.Getenv("CONFIG_NACOS_TIMEOUT")); rawTimeout != "" {
-		d, err := time.ParseDuration(rawTimeout)
-		if err != nil {
-			return nil, fmt.Errorf("%w: invalid CONFIG_NACOS_TIMEOUT %q: %w", ErrInvalidConfig, rawTimeout, err)
-		}
-		cfg.Timeout = d
-	}
-	return NewProvider(cfg)
-}
-
-// Name 返回用于日志与错误上下文的 Provider 标识。
-func (p *Provider) Name() string {
-	return fmt.Sprintf("nacos:%s/%s/%s", p.cfg.Namespace, p.cfg.Group, p.cfg.DataID)
-}
-
-// Format 返回配置载荷格式（默认 FormatYAML）。
-func (p *Provider) Format() config.Format {
-	return p.cfg.Format
-}
-
-// Load 从 Nacos 拉取配置原始字节，严格遵守 ctx 取消与超时。
-func (p *Provider) Load(ctx context.Context) ([]byte, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-
-	client, err := p.getOrCreateClient()
-	if err != nil {
-		return nil, err
-	}
-
-	type fetchResult struct {
-		content string
-		err     error
-	}
-	ch := make(chan fetchResult, 1)
-	go func() {
-		content, fetchErr := client.GetConfig(vo.ConfigParam{
-			DataId: p.cfg.DataID,
-			Group:  p.cfg.Group,
-		})
-		ch <- fetchResult{content: content, err: fetchErr}
-	}()
-
-	select {
-	case <-ctx.Done():
-		return nil, fmt.Errorf("gox/config/provider/nacos: load %s: %w", p.cfg.DataID, ctx.Err())
-	case res := <-ch:
-		if res.err != nil {
-			return nil, fmt.Errorf("gox/config/provider/nacos: get config %s: %w", p.cfg.DataID, res.err)
-		}
-		if strings.TrimSpace(res.content) == "" {
-			return nil, fmt.Errorf("%w: data_id=%s group=%s", ErrEmptyContent, p.cfg.DataID, p.cfg.Group)
-		}
-		return []byte(res.content), nil
-	}
-}
-
-// Close 幂等关闭底层 Nacos 客户端；带超时保护以规避 SDK 在断网状态下 CloseClient 阻塞问题。
-func (p *Provider) Close() error {
-	p.mu.Lock()
-	if p.closed {
-		p.mu.Unlock()
-		return nil
-	}
-	p.closed = true
-	client := p.client
-	p.client = nil
-	p.mu.Unlock()
+	s.closed = true
+	client := s.client
+	s.client = nil
+	s.mu.Unlock()
 
 	if client == nil {
-		return nil
+		return
 	}
 
 	done := make(chan struct{})
@@ -193,26 +115,147 @@ func (p *Provider) Close() error {
 	case <-done:
 	case <-timer.C:
 	}
-	return nil
 }
 
-func (p *Provider) getOrCreateClient() (configFetcher, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
+// Provider 基于官方 nacos-sdk-go/v2 实现 config.Provider 与 io.Closer。
+type Provider struct {
+	cfg    Config
+	dataID string
+	format config.Format
+	shared *sharedClient
 
-	if p.closed {
+	mu     sync.Mutex
+	closed bool
+}
+
+var (
+	_ config.Provider = (*Provider)(nil)
+	_ io.Closer       = (*Provider)(nil)
+)
+
+func init() {
+	config.RegisterProviderFactory("nacos", func(_ context.Context, raw map[string]any) ([]config.Provider, error) {
+		var cfg Config
+		if err := config.DecodeMap(raw, &cfg); err != nil {
+			return nil, err
+		}
+		ps, err := NewProviders(cfg)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]config.Provider, len(ps))
+		for i, p := range ps {
+			out[i] = p
+		}
+		return out, nil
+	})
+}
+
+// NewProvider 使用显式 Config 创建单个 DataID 的 Nacos 配置提供者。
+// 若配置了多个 DataIDs，请使用 NewProviders。
+func NewProvider(cfg Config) (*Provider, error) {
+	ps, err := NewProviders(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if len(ps) > 1 {
+		return nil, fmt.Errorf("%w: multiple data_ids configured, use NewProviders instead", ErrInvalidConfig)
+	}
+	return ps[0], nil
+}
+
+// NewProviders 使用显式 Config 创建一个或多个 Nacos 配置提供者（按 DataIDs 顺序合并，共享单一底层连接）。
+func NewProviders(cfg Config) ([]*Provider, error) {
+	normalized, dataIDs, err := normalizeAndValidateConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	shared := &sharedClient{
+		cfg:     normalized,
+		builder: defaultClientBuilder,
+		refs:    len(dataIDs),
+	}
+
+	providers := make([]*Provider, 0, len(dataIDs))
+	for _, id := range dataIDs {
+		providers = append(providers, &Provider{
+			cfg:    normalized,
+			dataID: id,
+			format: resolveFormat(normalized.Format, id),
+			shared: shared,
+		})
+	}
+	return providers, nil
+}
+
+// Name 返回用于日志与错误上下文的 Provider 标识。
+func (p *Provider) Name() string {
+	return fmt.Sprintf("nacos:%s/%s/%s", p.cfg.Namespace, p.cfg.Group, p.dataID)
+}
+
+// Format 返回配置载荷格式（默认按后缀推断或 FormatYAML）。
+func (p *Provider) Format() config.Format {
+	return p.format
+}
+
+// Load 从 Nacos 拉取配置原始字节至内存，严格遵守 ctx 取消与超时。
+func (p *Provider) Load(ctx context.Context) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	p.mu.Lock()
+	isClosed := p.closed
+	p.mu.Unlock()
+	if isClosed {
 		return nil, fmt.Errorf("gox/config/provider/nacos: provider already closed")
 	}
-	if p.client != nil {
-		return p.client, nil
+
+	client, err := p.shared.getOrCreate()
+	if err != nil {
+		return nil, err
 	}
 
-	client, err := p.builder(p.cfg)
-	if err != nil {
-		return nil, fmt.Errorf("gox/config/provider/nacos: init client: %w", err)
+	type fetchResult struct {
+		content string
+		err     error
 	}
-	p.client = client
-	return client, nil
+	ch := make(chan fetchResult, 1)
+	go func() {
+		content, fetchErr := client.GetConfig(vo.ConfigParam{
+			DataId: p.dataID,
+			Group:  p.cfg.Group,
+		})
+		ch <- fetchResult{content: content, err: fetchErr}
+	}()
+
+	select {
+	case <-ctx.Done():
+		return nil, fmt.Errorf("gox/config/provider/nacos: load %s: %w", p.dataID, ctx.Err())
+	case res := <-ch:
+		if res.err != nil {
+			return nil, fmt.Errorf("gox/config/provider/nacos: get config %s: %w", p.dataID, res.err)
+		}
+		if strings.TrimSpace(res.content) == "" {
+			return nil, fmt.Errorf("%w: data_id=%s group=%s", ErrEmptyContent, p.dataID, p.cfg.Group)
+		}
+		return []byte(res.content), nil
+	}
+}
+
+// Close 幂等关闭底层 Nacos 客户端；多 data_ids 共享连接时在最后一个 Provider 关闭时释放，
+// 并带超时保护以规避 SDK 在断网状态下 CloseClient 阻塞问题。
+func (p *Provider) Close() error {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return nil
+	}
+	p.closed = true
+	p.mu.Unlock()
+
+	p.shared.release()
+	return nil
 }
 
 func defaultClientBuilder(cfg Config) (configFetcher, error) {
@@ -232,6 +275,7 @@ func buildClientConfig(cfg Config) *constant.ClientConfig {
 	if ms := cfg.Timeout.Milliseconds(); ms > 0 {
 		timeoutMs = uint64(ms)
 	}
+	disableSnapshot := !cfg.AllowSnapshotFallback
 	cc := &constant.ClientConfig{
 		NamespaceId:         cfg.Namespace,
 		Endpoint:            cfg.Endpoint,
@@ -241,8 +285,8 @@ func buildClientConfig(cfg Config) *constant.ClientConfig {
 		Username:            cfg.Username,
 		Password:            cfg.Password,
 		TimeoutMs:           timeoutMs,
-		NotLoadCacheAtStart: true, // 禁止启动时静默读取旧本地缓存
-		DisableUseSnapShot:  true, // 远端不可达时直接失败，严禁静默回退脏快照
+		NotLoadCacheAtStart: disableSnapshot,
+		DisableUseSnapShot:  disableSnapshot,
 		CacheDir:            cfg.CacheDir,
 		LogDir:              cfg.LogDir,
 		LogLevel:            cfg.LogLevel,
@@ -302,23 +346,24 @@ func parseServerAddr(raw string) (constant.ServerConfig, error) {
 	return *constant.NewServerConfig(u.Hostname(), port, opts...), nil
 }
 
-func normalizeAndValidateConfig(cfg Config) (Config, error) {
+func normalizeAndValidateConfig(cfg Config) (Config, []string, error) {
 	cfg.Addrs = filterEmpty(cfg.Addrs)
 	cfg.Endpoint = strings.TrimSpace(cfg.Endpoint)
 	cfg.DataID = strings.TrimSpace(cfg.DataID)
+	cfg.DataIDs = filterEmpty(cfg.DataIDs)
 	cfg.Group = strings.TrimSpace(cfg.Group)
 
 	if len(cfg.Addrs) == 0 && cfg.Endpoint == "" {
-		return Config{}, fmt.Errorf("%w: either addrs or endpoint is required", ErrInvalidConfig)
+		return Config{}, nil, fmt.Errorf("%w: either addrs or endpoint is required", ErrInvalidConfig)
 	}
-	if cfg.DataID == "" {
-		return Config{}, fmt.Errorf("%w: data_id is required", ErrInvalidConfig)
+
+	dataIDs := collectDataIDs(cfg.DataID, cfg.DataIDs)
+	if len(dataIDs) == 0 {
+		return Config{}, nil, fmt.Errorf("%w: data_id or data_ids is required", ErrInvalidConfig)
 	}
+
 	if cfg.Group == "" {
 		cfg.Group = defaultGroup
-	}
-	if cfg.Format == "" {
-		cfg.Format = config.FormatYAML
 	}
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = defaultTimeout
@@ -332,14 +377,26 @@ func normalizeAndValidateConfig(cfg Config) (Config, error) {
 	if cfg.LogLevel == "" {
 		cfg.LogLevel = defaultLogLevel
 	}
-	return cfg, nil
+	return cfg, dataIDs, nil
 }
 
-func splitCSV(raw string) []string {
-	if strings.TrimSpace(raw) == "" {
-		return nil
+func collectDataIDs(single string, list []string) []string {
+	out := make([]string, 0, 1+len(list))
+	if single != "" {
+		out = append(out, single)
 	}
-	return filterEmpty(strings.Split(raw, ","))
+	out = append(out, list...)
+	return out
+}
+
+func resolveFormat(explicit config.Format, dataID string) config.Format {
+	if explicit != "" {
+		return explicit
+	}
+	if strings.EqualFold(filepath.Ext(dataID), ".json") {
+		return config.FormatJSON
+	}
+	return config.FormatYAML
 }
 
 func filterEmpty(items []string) []string {

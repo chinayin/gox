@@ -338,11 +338,25 @@ func TestResolve_EnvRefBlockedByDefaultAndOptIn(t *testing.T) {
 }
 
 func TestBootstrapRegistry(t *testing.T) {
-	RegisterProviderFactory("mockboot", func(_ context.Context) (Provider, error) {
-		return &staticProvider{
-			name:   "mockboot",
-			format: FormatYAML,
-			data:   []byte("name: from-bootstrap\nserver:\n  port: 8888\n"),
+	RegisterProviderFactory("mockboot", func(_ context.Context, raw map[string]any) ([]Provider, error) {
+		type bootCfg struct {
+			Port int `mapstructure:"port"`
+		}
+		var bc bootCfg
+		if err := DecodeMap(raw, &bc); err != nil {
+			return nil, err
+		}
+		return []Provider{
+			&staticProvider{
+				name:   "mockboot-base",
+				format: FormatYAML,
+				data:   []byte("name: from-bootstrap\nserver:\n  port: 8000\n"),
+			},
+			&staticProvider{
+				name:   "mockboot-override",
+				format: FormatYAML,
+				data:   []byte("server:\n  port: 8888\n"),
+			},
 		}, nil
 	})
 	t.Cleanup(func() {
@@ -351,14 +365,18 @@ func TestBootstrapRegistry(t *testing.T) {
 		registryMu.Unlock()
 	})
 
-	t.Setenv("CONFIG_PROVIDERS", "mockboot")
+	dir := t.TempDir()
+	bootPath := filepath.Join(dir, "boot.yaml")
+	writeTestFile(t, bootPath, "mockboot:\n  port: 8888\n")
 
 	loader := NewLoader(
 		WithOptionalFile(),
 		WithoutEnv(),
-		WithEnvBootstrap(),
+		WithBootFile(bootPath),
 		WithStrictKeys(),
 	)
+	defer func() { _ = loader.Close() }()
+
 	var cfg sampleAppConfig
 	if err := loader.Load("", &cfg); err != nil {
 		t.Fatalf("bootstrap Load() error = %v", err)

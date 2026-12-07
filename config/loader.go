@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,15 +15,20 @@ import (
 )
 
 // Loader 无状态配置加载器（基于 koanf/v2）。
-// 实例创建后不可变，支持多 goroutine 并发安全调用 Load / LoadContext / Render。
+// 实例创建后不可变，支持多 goroutine 并发安全调用 Load / LoadContext / Render；
+// 若通过 WithBootFile 装配了远端插件，退出前请调用 Close() 释放底层连接与临时文件。
 type Loader struct {
 	cfg loaderConfig
 
-	bootstrapOnce      sync.Once
-	bootstrapProviders []Provider
-	bootstrapResolvers []Resolver
-	bootstrapErr       error
+	bootMu        sync.Mutex
+	bootLoaded    bool
+	bootClosed    bool
+	bootProviders []Provider
+	bootResolvers []Resolver
+	bootErr       error
 }
+
+var _ io.Closer = (*Loader)(nil)
 
 // NewLoader 创建配置加载器。
 func NewLoader(opts ...Option) *Loader {
@@ -123,11 +129,41 @@ func LoadDirectory[T any](ctx context.Context, l *Loader, dir string) ([]*T, err
 	return configs, nil
 }
 
+// Close 幂等关闭由 WithBootFile 自动装配的 Provider / Resolver（实现 io.Closer 者）。
+// 显式通过 WithProvider / WithResolver 传入的外部实例仍由调用方自行管理生命周期。
+func (l *Loader) Close() error {
+	l.bootMu.Lock()
+	if l.bootClosed {
+		l.bootMu.Unlock()
+		return nil
+	}
+	l.bootClosed = true
+	providers := l.bootProviders
+	resolvers := l.bootResolvers
+	l.bootProviders = nil
+	l.bootResolvers = nil
+	l.bootMu.Unlock()
+
+	var errs []error
+	for _, p := range providers {
+		if closer, ok := p.(io.Closer); ok {
+			if err := closer.Close(); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	for _, r := range resolvers {
+		if closer, ok := r.(io.Closer); ok {
+			if err := closer.Close(); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
 func (l *Loader) buildTree(ctx context.Context, path string) (map[string]any, *resolveSession, error) {
 	timeout := l.cfg.timeout
-	if l.cfg.envBootstrap {
-		timeout = resolveBootstrapTimeout(timeout)
-	}
 
 	var cancel context.CancelFunc
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline && timeout > 0 {
@@ -142,19 +178,19 @@ func (l *Loader) buildTree(ctx context.Context, path string) (map[string]any, *r
 
 	k := koanf.New(defaultDelim)
 
-	// Step 1~5: 按优先级合并配置层（DefaultYAML < 主文件 < OverlayFiles < Providers < .local）
+	// 按优先级合并配置层（DefaultYAML < 主文件 < OverlayFiles < Providers < .local）
 	if err := l.mergeBaseLayers(ctx, k, path, providers); err != nil {
 		return nil, nil, err
 	}
 
-	// Step 6: 配置层 ${scheme:target} 单次非递归展开
+	// 配置层 ${scheme:target} 单次非递归展开
 	raw := cloneMapDeep(k.Raw())
 	session := newResolveSession(resolvers)
 	if err := session.resolveMap(ctx, raw, ""); err != nil {
 		return nil, nil, err
 	}
 
-	// Step 7: 环境变量覆写（默认不触发 ${...} 展开，开启 WithAllowEnvRef 时仅展开新增 Env 层）
+	// 环境变量覆写（默认不触发 ${...} 展开，开启 WithAllowEnvRef 时仅展开新增 Env 层）
 	if err := l.applyEnvOverrides(ctx, raw, session, resolvers); err != nil {
 		return nil, nil, err
 	}
@@ -163,30 +199,43 @@ func (l *Loader) buildTree(ctx context.Context, path string) (map[string]any, *r
 }
 
 func (l *Loader) preparePlugins(ctx context.Context) ([]Provider, []Resolver, error) {
-	if l.cfg.envBootstrap {
-		l.bootstrapOnce.Do(func() {
-			l.bootstrapProviders, l.bootstrapErr = buildBootstrapProviders(ctx)
-			if l.bootstrapErr != nil {
-				return
-			}
-			l.bootstrapResolvers, l.bootstrapErr = buildBootstrapResolvers(ctx)
-		})
-		if l.bootstrapErr != nil {
-			return nil, nil, l.bootstrapErr
-		}
+	bootProviders, bootResolvers, err := l.ensureBootPlugins(ctx)
+	if err != nil {
+		return nil, nil, err
 	}
 
-	providers := make([]Provider, 0, len(l.bootstrapProviders)+len(l.cfg.providers))
-	providers = append(providers, l.bootstrapProviders...)
+	providers := make([]Provider, 0, len(bootProviders)+len(l.cfg.providers))
+	providers = append(providers, bootProviders...)
 	providers = append(providers, l.cfg.providers...)
 
-	// 内置零依赖 Resolver（最低优先级） -> 引导 Resolver -> 显式注入 Resolver（最高优先级）
-	resolvers := make([]Resolver, 0, 2+len(l.bootstrapResolvers)+len(l.cfg.resolvers))
+	// 内置零依赖 Resolver（最低优先级） -> boot.yaml 引导 Resolver -> 显式注入 Resolver（最高优先级）
+	resolvers := make([]Resolver, 0, 2+len(bootResolvers)+len(l.cfg.resolvers))
 	resolvers = append(resolvers, newSecretFileResolver(l.cfg.fileResolverRoots), envResolver{})
-	resolvers = append(resolvers, l.bootstrapResolvers...)
+	resolvers = append(resolvers, bootResolvers...)
 	resolvers = append(resolvers, l.cfg.resolvers...)
 
 	return providers, resolvers, nil
+}
+
+func (l *Loader) ensureBootPlugins(ctx context.Context) ([]Provider, []Resolver, error) {
+	if l.cfg.bootFile == "" {
+		return nil, nil, nil
+	}
+
+	l.bootMu.Lock()
+	defer l.bootMu.Unlock()
+
+	if l.bootClosed {
+		return nil, nil, errors.New("gox/config: loader already closed")
+	}
+	if !l.bootLoaded {
+		l.bootProviders, l.bootResolvers, l.bootErr = loadBootPlugins(ctx, l.cfg.bootFile, l.cfg)
+		l.bootLoaded = true
+	}
+	if l.bootErr != nil {
+		return nil, nil, l.bootErr
+	}
+	return l.bootProviders, l.bootResolvers, nil
 }
 
 func (l *Loader) mergeBaseLayers(ctx context.Context, k *koanf.Koanf, path string, providers []Provider) error {

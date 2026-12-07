@@ -269,39 +269,54 @@ func TestWriteTempPasswordFile_PermissionsAndCleanup(t *testing.T) {
 	}
 }
 
-func TestNewResolverFromEnv_AndAutoSkip(t *testing.T) {
-	t.Setenv(defaultEnvRegion, "")
-	t.Setenv(defaultEnvEndpoint, "")
-	t.Setenv(defaultEnvCAFile, "")
-	t.Setenv(defaultEnvKeyFile, "")
-	t.Setenv(defaultEnvPassFile, "")
-	t.Setenv(defaultEnvPass, "")
-	t.Setenv(defaultEnvPrefix, "")
+func TestBootFileFactory_ValidAndInvalid(t *testing.T) {
+	t.Run("boot.yaml kms section missing required fields fails fast", func(t *testing.T) {
+		dir := t.TempDir()
+		bootPath := filepath.Join(dir, "boot.yaml")
+		if err := os.WriteFile(bootPath, []byte("kms:\n  region_id: cn-beijing\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 
-	// 未配置 KMS 环境变量时应静默跳过，返回 (nil, nil)
-	skipped, err := newResolverFromEnvIfConfigured()
-	if err != nil || skipped != nil {
-		t.Fatalf("expected (nil, nil) when KMS env unset, got (%v, %v)", skipped, err)
-	}
+		loader := config.NewLoader(
+			config.WithOptionalFile(),
+			config.WithoutEnv(),
+			config.WithBootFile(bootPath),
+		)
+		var out struct{}
+		if err := loader.LoadContext(context.Background(), "", &out); err == nil {
+			t.Fatal("expected fail-fast error when boot.yaml kms section lacks client_key_file")
+		}
+	})
 
-	t.Setenv(defaultEnvRegion, "cn-beijing")
-	t.Setenv(defaultEnvEndpoint, "https://kst-mock.cryptoservice.kms.aliyuncs.com/")
-	t.Setenv(defaultEnvKeyFile, "/tmp/mock-client-key.json")
-	t.Setenv(defaultEnvPass, "mock-password")
-	t.Setenv(defaultEnvPrefix, "/aws-us-dev/")
+	t.Run("boot.yaml kms section initializes resolver via WithBootFile and cleans up on Close", func(t *testing.T) {
+		dir := t.TempDir()
+		bootPath := filepath.Join(dir, "boot.yaml")
+		content := "kms:\n  region_id: cn-beijing\n  endpoint: https://kst-mock.cryptoservice.kms.aliyuncs.com/\n  client_key_file: /tmp/mock-key.json\n  client_key_password: \"${env:TEST_BOOT_KMS_PASS}\"\n  prefix: /aws-us-dev/\n"
+		if err := os.WriteFile(bootPath, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("TEST_BOOT_KMS_PASS", "mock-kms-boot-pass")
 
-	res, err := NewResolverFromEnv()
-	if err != nil {
-		t.Fatalf("NewResolverFromEnv() error = %v", err)
-	}
-	if res.cfg.RegionID != "cn-beijing" || res.cfg.Endpoint != "kst-mock.cryptoservice.kms.aliyuncs.com" || res.prefix != "aws-us-dev/" {
-		t.Errorf("unexpected env resolver config: cfg=%+v prefix=%q", res.cfg, res.prefix)
-	}
-
-	configured, err := newResolverFromEnvIfConfigured()
-	if err != nil || configured == nil {
-		t.Fatalf("newResolverFromEnvIfConfigured() = (%v, %v), want non-nil", configured, err)
-	}
+		loader := config.NewLoader(
+			config.WithDefaultYAML([]byte("app: demo\n")),
+			config.WithOptionalFile(),
+			config.WithoutEnv(),
+			config.WithBootFile(bootPath),
+		)
+		type simpleCfg struct {
+			App string `mapstructure:"app"`
+		}
+		var cfg simpleCfg
+		if err := loader.LoadContext(context.Background(), "", &cfg); err != nil {
+			t.Fatalf("LoadContext(WithBootFile) error = %v", err)
+		}
+		if cfg.App != "demo" {
+			t.Errorf("App = %q, want demo", cfg.App)
+		}
+		if err := loader.Close(); err != nil {
+			t.Errorf("Loader.Close() error = %v", err)
+		}
+	})
 }
 
 func TestBuildRegionInfo_AllModes(t *testing.T) {

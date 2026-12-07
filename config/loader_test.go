@@ -457,43 +457,139 @@ func TestLoader_JSONFile_WithoutLocalFile_AndTagName(t *testing.T) {
 	}
 }
 
-type staticMapResolver struct {
+type closableResolver struct {
 	scheme string
 	values map[string]string
+	closed *int
 }
 
-func (r staticMapResolver) Scheme() string { return r.scheme }
+func (r closableResolver) Scheme() string { return r.scheme }
 
-func (r staticMapResolver) Resolve(_ context.Context, target string) (string, error) {
+func (r closableResolver) Resolve(_ context.Context, target string) (string, error) {
 	return r.values[target], nil
 }
 
-func TestLoader_EnvBootstrap_ResolverFactory_AndTimeout(t *testing.T) {
-	// 注册一次性测试用 ResolverFactory（带唯一名称避免与其他测试冲突）
-	RegisterResolverFactory("testboot", func(_ context.Context) (Resolver, error) {
-		return staticMapResolver{scheme: "testboot", values: map[string]string{"k": "mock-boot-val"}}, nil
+func (r closableResolver) Close() error {
+	if r.closed != nil {
+		*r.closed++
+	}
+	return nil
+}
+
+func TestLoader_WithBootFile_FullLifecycle(t *testing.T) {
+	var closedCount int
+	RegisterResolverFactory("testboot", func(_ context.Context, raw map[string]any) (Resolver, error) {
+		type bootPluginCfg struct {
+			Prefix string `mapstructure:"prefix"`
+			Token  string `mapstructure:"token"`
+		}
+		var pc bootPluginCfg
+		if err := DecodeMap(raw, &pc); err != nil {
+			return nil, err
+		}
+		return closableResolver{
+			scheme: "testboot",
+			values: map[string]string{"k": pc.Prefix + ":" + pc.Token},
+			closed: &closedCount,
+		}, nil
 	})
-	RegisterResolverFactory("testskip", func(_ context.Context) (Resolver, error) {
-		return nil, nil //nolint:nilnil // 验证 ResolverFactory 返回 (nil, nil) 静默跳过契约
+	t.Cleanup(func() {
+		registryMu.Lock()
+		delete(resolverFactories, "testboot")
+		registryMu.Unlock()
 	})
 
-	t.Setenv("CONFIG_LOAD_TIMEOUT", "5s")
-	type bootCfg struct {
-		Secret string `mapstructure:"secret"`
-	}
-	loader := NewLoader(
-		WithDefaultYAML([]byte("secret: \"${testboot:k}\"\n")),
-		WithOptionalFile(),
-		WithoutEnv(),
-		WithEnvBootstrap(),
-	)
-	var cfg bootCfg
-	if err := loader.LoadContext(context.Background(), "", &cfg); err != nil {
-		t.Fatalf("LoadContext(WithEnvBootstrap) error = %v", err)
-	}
-	if cfg.Secret != "mock-boot-val" {
-		t.Errorf("Secret = %q, want mock-boot-val", cfg.Secret)
-	}
+	t.Run("missing boot.yaml skips silently", func(t *testing.T) {
+		loader := NewLoader(
+			WithDefaultYAML([]byte("name: local-only\n")),
+			WithOptionalFile(),
+			WithoutEnv(),
+			WithBootFile(filepath.Join(t.TempDir(), "not-exist-boot.yaml")),
+		)
+		var cfg sampleAppConfig
+		if err := loader.Load("", &cfg); err != nil {
+			t.Fatalf("missing boot file should skip silently, got %v", err)
+		}
+		if cfg.Name != "local-only" {
+			t.Errorf("Name = %q, want local-only", cfg.Name)
+		}
+	})
+
+	t.Run("boot.yaml + boot.local.yaml + env placeholder + env override + Close", func(t *testing.T) {
+		dir := t.TempDir()
+		bootPath := filepath.Join(dir, "boot.yaml")
+		bootLocalPath := filepath.Join(dir, "boot.local.yaml")
+		writeTestFile(t, bootPath, "testboot:\n  prefix: dev\n  token: \"${env:TEST_BOOT_TOKEN}\"\n")
+		writeTestFile(t, bootLocalPath, "testboot:\n  prefix: uat\n")
+
+		t.Setenv("TEST_BOOT_TOKEN", "mock-secret-tok")
+		t.Setenv("APP_TESTBOOT_PREFIX", "prod")
+
+		type bootCfg struct {
+			Secret string `mapstructure:"secret"`
+		}
+		loader := NewLoader(
+			WithDefaultYAML([]byte("secret: \"${testboot:k}\"\n")),
+			WithOptionalFile(),
+			WithEnvPrefix("APP"),
+			WithBootFile(bootPath),
+		)
+		var cfg bootCfg
+		if err := loader.LoadContext(context.Background(), "", &cfg); err != nil {
+			t.Fatalf("LoadContext(WithBootFile) error = %v", err)
+		}
+		if cfg.Secret != "prod:mock-secret-tok" {
+			t.Errorf("Secret = %q, want prod:mock-secret-tok", cfg.Secret)
+		}
+
+		// 验证 Close 幂等且关闭后拒绝再次加载
+		if err := loader.Close(); err != nil {
+			t.Fatalf("first Close() error = %v", err)
+		}
+		if err := loader.Close(); err != nil {
+			t.Fatalf("second Close() error = %v", err)
+		}
+		if closedCount != 1 {
+			t.Errorf("resolver Close() count = %d, want 1", closedCount)
+		}
+		if err := loader.LoadContext(context.Background(), "", &cfg); err == nil {
+			t.Error("expected error when loading after Close()")
+		}
+	})
+
+	t.Run("boot.local.yaml enabled false skips section", func(t *testing.T) {
+		dir := t.TempDir()
+		bootPath := filepath.Join(dir, "boot.yaml")
+		bootLocalPath := filepath.Join(dir, "boot.local.yaml")
+		writeTestFile(t, bootPath, "unknown_disabled:\n  foo: bar\n")
+		writeTestFile(t, bootLocalPath, "unknown_disabled:\n  enabled: false\n")
+
+		loader := NewLoader(
+			WithDefaultYAML([]byte("name: disabled-ok\n")),
+			WithOptionalFile(),
+			WithoutEnv(),
+			WithBootFile(bootPath),
+		)
+		var cfg sampleAppConfig
+		if err := loader.Load("", &cfg); err != nil {
+			t.Fatalf("disabled section should be skipped, got %v", err)
+		}
+		if cfg.Name != "disabled-ok" {
+			t.Errorf("Name = %q, want disabled-ok", cfg.Name)
+		}
+	})
+
+	t.Run("unknown active boot section fails fast", func(t *testing.T) {
+		dir := t.TempDir()
+		bootPath := filepath.Join(dir, "boot.yaml")
+		writeTestFile(t, bootPath, "unregistered_driver:\n  addr: 127.0.0.1\n")
+
+		loader := NewLoader(WithOptionalFile(), WithoutEnv(), WithBootFile(bootPath))
+		var cfg sampleAppConfig
+		if err := loader.Load("", &cfg); !errors.Is(err, ErrProviderNotFound) {
+			t.Fatalf("expected ErrProviderNotFound for unknown boot section, got %v", err)
+		}
+	})
 }
 
 func TestLoader_RenderRedacted_NestedSlicesAndMaps(t *testing.T) {

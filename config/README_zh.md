@@ -1,68 +1,122 @@
-# Config
+# gox/config
 
-基于 `knadh/koanf/v2` 构建的无状态、分层、可插拔 Go 配置加载库。
+[English](README.md)
+
+基于 `knadh/koanf/v2` 与 `go-viper/mapstructure/v2` 的无状态、分层、可插拔配置加载器。
+
+## 核心规则：覆盖优先级（低 -> 高）
+
+> **越靠近当前运行实例，优先级越高。**
+
+```text
+仓库基础配置 (server.yaml)
+  < 远端环境配置 (Nacos，可选)
+    < 本机调试覆写 (server.local.yaml，不提交 Git)
+      < 环境变量 (ENV)
+```
+
+*（高阶选项 `WithDefaultYAML` 位于 `server.yaml` 之下，`WithOverlayFiles` 位于 `server.yaml` 与远端 Nacos 之间。）*
 
 ## 核心特性
 
-- **单一信源**：基准配置文件（`config/server.yaml`）或内嵌 `//go:embed` 默认字节（`WithDefaultYAML`），彻底消除 `default` tag 多信源漂移。
-- **无状态并发安全**：`Loader` 创建后不可变，每次 `LoadContext` / `Render` 使用独立配置树，支持多 goroutine 并发安全复用。
-- **严格解码**：`ZeroFields: true`、`WeaklyTypedInput: false`、可选 `WithStrictKeys()`（拼错键 Fail-Fast）、动态 map 原样保留大小写、JSON 使用 `UseNumber()` 保留 64 位大整数精度。
-- **统一 `${<scheme>:<target>}` 占位符**：同时支持整值替换与 DSN 内嵌拼接（如 `mysql://${kms:db/order_rw#AccountName}:${kms:db/order_rw#AccountPassword}@host/db`）、`$$` 转义、单次非递归防注入，以及报错与 `RenderRedacted` 自动脱敏。
-- **内置零依赖 Resolver**：
-  - `${secretfile:/run/secrets/...}`：基于 Go 1.26 `os.Root` 根目录白名单沙箱、常规文件校验与 1 MiB 上限保护。
-  - `${env:VAR}`：显式读取环境变量（禁止读取 `CONFIG_*` 引导变量），缺失 Fail-Fast。
-- **独立插件子模块**：远端提供者与云 KMS 解析器位于独立子模块（`config/provider/nacos`、`config/resolver/alikms`），根模块零云 SDK 依赖。
+- **核心零重依赖**：`gox/config` 不依赖 Nacos / KMS / 云厂商 SDK；远端源与密钥解析拆分为独立子模块（`config/provider/nacos`、`config/resolver/alikms`），按需引入。
+- **独立可选 `boot.yaml`**：基础设施引导配置（Nacos / KMS）独立放在 `config/boot.yaml`（`WithBootFile`），文件不存在自动静默跳过，`server.yaml` 保持 100% 纯业务配置。
+- **无状态并发安全**：`Loader` 实例不可变，支持并发调用 `LoadContext` / `Render` / `RenderRedacted`。
+- **严格类型安全**：`ZeroFields: true`、`WeaklyTypedInput: false`，支持 `WithStrictKeys()` 拦截拼错键。
+- **统一 `${<scheme>:<target>}` 占位符**：支持整值与内嵌拼接（如 DSN）、`$$` 转义、单次非递归防注入；内置 `env` 与基于 `os.Root` 沙箱的 `secretfile`；解码错误与 `RenderRedacted` 自动脱敏。
 
 ## 快速开始
 
+### 1. 本地文件 + `.local` + 环境变量
+
 ```go
-package main
+type AppConfig struct {
+    Server struct {
+        Port int `mapstructure:"port"`
+    } `mapstructure:"server"`
+}
 
-import (
-	"context"
-	"time"
+func (c *AppConfig) Validate() error {
+    if c.Server.Port <= 0 || c.Server.Port > 65535 {
+        return fmt.Errorf("invalid port: %d", c.Server.Port)
+    }
+    return nil
+}
 
-	"github.com/chinayin/gox/config"
+loader := config.NewLoader(
+    config.WithEnvPrefix("APP"),
+    config.WithEnvDelimiter("__"),
+    config.WithStrictKeys(),
 )
 
-type AppConfig struct {
-	Server struct {
-		Host        string        `mapstructure:"host"`
-		Port        int           `mapstructure:"port"`
-		ReadTimeout time.Duration `mapstructure:"read_timeout"`
-	} `mapstructure:"server"`
-}
-
-func main() {
-	loader := config.NewLoader(
-		config.WithEnvPrefix("APP"),
-		config.WithEnvDelimiter("__"),
-		config.WithStrictKeys(),
-	)
-
-	var cfg AppConfig
-	if err := loader.LoadContext(context.Background(), "config/server.yaml", &cfg); err != nil {
-		panic(err)
-	}
+var cfg AppConfig
+if err := loader.LoadContext(ctx, "config/server.yaml", &cfg); err != nil {
+    log.Fatal(err)
 }
 ```
 
-## 加载优先级（从低到高）
+### 2. 可选 `boot.yaml` 接入 Nacos + AliKMS
 
-1. `WithDefaultYAML(data)`（可选内嵌默认基底）
-2. 主配置文件 `path`（开启 `WithOptionalFile()` 时可跳过）
-3. `WithOverlayFiles(paths...)`（可选多环境覆盖文件）
-4. 远端 `Provider` 覆盖层（`WithProvider` / `WithEnvBootstrap`）
-5. 同目录 `<name>.local.yaml`（可通过 `WithoutLocalFile()` 禁用）
-6. 配置层 `${<scheme>:<target>}` 单次非递归展开
-7. 环境变量覆写（始终剔除 `CONFIG_*`；默认不触发 `${...}` 展开）
-8. 严格 `mapstructure/v2` 反序列化（命中 `taintedPaths` 自动脱敏报错）
-9. `Validatable.Validate()` 业务强校验
-
-## 泛型目录加载
+按需匿名导入对应驱动子模块，传入 `config.WithBootFile("config/boot.yaml")` 即可：
 
 ```go
-cfgs, err := config.LoadDirectory[AppConfig](ctx, loader, "configs/services")
+import (
+    "github.com/chinayin/gox/config"
+    _ "github.com/chinayin/gox/config/provider/nacos"
+    _ "github.com/chinayin/gox/config/resolver/alikms"
+)
+
+loader := config.NewLoader(
+    config.WithBootFile("config/boot.yaml"), // 文件不存在时自动静默跳过，退化为纯本地加载
+    config.WithEnvPrefix("APP"),
+    config.WithStrictKeys(),
+)
+defer loader.Close()
+
+var cfg AppConfig
+if err := loader.LoadContext(ctx, "config/server.yaml", &cfg); err != nil {
+    log.Fatal(err)
+}
 ```
 
-English documentation: [README.md](./README.md).
+`config/boot.yaml` 示例（支持同名 `config/boot.local.yaml`、`enabled: false` 开关以及 `${env:...}` / `${secretfile:...}`）：
+
+```yaml
+nacos:
+  addrs: ["mse-example.nacos.aliyuncs.com:8848"]
+  namespace: go-dev
+  group: DEFAULT_GROUP
+  data_ids: ["common.yaml", "order-svc.yaml"]
+  # 敏感鉴权字段建议引用环境变量，避免明文进 Git：
+  # username: "${env:NACOS_USERNAME}"
+  # password: "${env:NACOS_PASSWORD}"
+
+kms:
+  region_id: cn-beijing
+  endpoint: "kst-example.cryptoservice.kms.aliyuncs.com"
+  prefix: dev
+  client_key_file: /var/run/secrets/kms/clientKey.json
+  client_key_password_file: /var/run/secrets/kms/pass.txt
+```
+
+本机断网/离线联调时无需改动 `boot.yaml`，只需新建不提交 Git 的 `config/boot.local.yaml` 关闭远端拉取：
+
+```yaml
+nacos:
+  enabled: false
+```
+
+## 可选独立子模块
+
+- [`config/provider/nacos`](provider/nacos/README.md) — 开源自建 Nacos 与阿里云 MSE Nacos（`nacos-sdk-go/v2`）
+- [`config/resolver/alikms`](resolver/alikms/README.md) — 阿里云 KMS 3.0 凭据管家（`alibabacloud-secretsmanager-client-go-v2`）
+
+## 进阶选项
+
+- `WithDefaultYAML(data)`：配合 `//go:embed defaults.yaml` 提供最低优先级兜底默认配置。
+- `WithOverlayFiles(paths...)`：在 `server.yaml` 与远端 Provider 之间插入多环境覆盖文件。
+- `WithOptionalFile()` / `WithoutLocalFile()` / `WithoutEnv()` / `WithTagName(tag)`。
+- `WithProvider(p...)` / `WithResolver(r...)`：不使用 `boot.yaml`，直接在 Go 代码中显式构造并注入。
+- `WithFileResolverRoots(dirs...)`：自定义 `${secretfile:...}` 允许根目录白名单（默认 `["/run/secrets", "/etc/secrets"]`）。
+- `WithAllowEnvRef(bool)`：控制环境变量覆写值是否触发 `${...}` 展开（默认 `false`）。
+- `LoadDirectory[T](ctx, loader, dir)`：泛型加载目录下全部非 `.local` 配置文件。

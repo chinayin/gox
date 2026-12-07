@@ -4,7 +4,9 @@ package nacos_test
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -14,23 +16,21 @@ import (
 )
 
 // TestNacos_E2E 连接真实 Nacos（自建或阿里云 MSE）执行端到端验证。
-// 运行方式：
+// 运行方式（E2E_NACOS_* 仅为测试脚本参数，业务代码请通过 boot.yaml 或 Go 结构体传参）：
 //
-//	export CONFIG_NACOS_ADDR="host:8848" # 或 CONFIG_NACOS_ENDPOINT
-//	export CONFIG_NACOS_NAMESPACE="..."
-//	export CONFIG_NACOS_GROUP="DEFAULT_GROUP"
-//	export CONFIG_NACOS_DATAID="..."
-//	# 自建鉴权：CONFIG_NACOS_USERNAME / CONFIG_NACOS_PASSWORD
-//	# MSE 鉴权：CONFIG_NACOS_ACCESS_KEY / CONFIG_NACOS_SECRET_KEY / CONFIG_NACOS_REGION
+//	export E2E_NACOS_ADDR="host:8848" # 或 E2E_NACOS_ENDPOINT
+//	export E2E_NACOS_NAMESPACE="..."
+//	export E2E_NACOS_GROUP="DEFAULT_GROUP"
+//	export E2E_NACOS_DATAID="..."
+//	# 自建鉴权：E2E_NACOS_USERNAME / E2E_NACOS_PASSWORD
+//	# MSE 鉴权：E2E_NACOS_ACCESS_KEY / E2E_NACOS_SECRET_KEY / E2E_NACOS_REGION
 //	go test -tags=e2e -v -race ./...
 func TestNacos_E2E(t *testing.T) {
-	if os.Getenv("CONFIG_NACOS_ADDR") == "" && os.Getenv("CONFIG_NACOS_ENDPOINT") == "" {
-		t.Skip("skip e2e: set CONFIG_NACOS_ADDR or CONFIG_NACOS_ENDPOINT to run")
-	}
+	cfg := e2eConfigFromTestEnv(t)
 
-	prov, err := nacos.NewProviderFromEnv()
+	prov, err := nacos.NewProvider(cfg)
 	if err != nil {
-		t.Fatalf("NewProviderFromEnv() error = %v", err)
+		t.Fatalf("NewProvider() error = %v", err)
 	}
 	defer func() {
 		if closeErr := prov.Close(); closeErr != nil {
@@ -68,27 +68,10 @@ func TestNacos_E2E(t *testing.T) {
 	t.Logf("loader render redacted ok: top_level_keys=%d", len(redacted))
 
 	// 3. 验证不存在的 DataID 触发 Fail-Fast（禁止静默成功）
-	var addrs []string
-	if rawAddr := strings.TrimSpace(os.Getenv("CONFIG_NACOS_ADDR")); rawAddr != "" {
-		for item := range strings.SplitSeq(rawAddr, ",") {
-			if trimmed := strings.TrimSpace(item); trimmed != "" {
-				addrs = append(addrs, trimmed)
-			}
-		}
-	}
-	missingProv, err := nacos.NewProvider(nacos.Config{
-		Addrs:     addrs,
-		Endpoint:  os.Getenv("CONFIG_NACOS_ENDPOINT"),
-		RegionID:  os.Getenv("CONFIG_NACOS_REGION"),
-		Namespace: os.Getenv("CONFIG_NACOS_NAMESPACE"),
-		Group:     os.Getenv("CONFIG_NACOS_GROUP"),
-		DataID:    "gox-e2e-definitely-not-exist-config.yaml",
-		Username:  os.Getenv("CONFIG_NACOS_USERNAME"),
-		Password:  os.Getenv("CONFIG_NACOS_PASSWORD"),
-		AccessKey: os.Getenv("CONFIG_NACOS_ACCESS_KEY"),
-		SecretKey: os.Getenv("CONFIG_NACOS_SECRET_KEY"),
-		Timeout:   5 * time.Second,
-	})
+	missingCfg := cfg
+	missingCfg.DataID = "gox-e2e-definitely-not-exist-config.yaml"
+	missingCfg.Timeout = 5 * time.Second
+	missingProv, err := nacos.NewProvider(missingCfg)
 	if err != nil {
 		t.Fatalf("NewProvider(missing) error = %v", err)
 	}
@@ -99,12 +82,15 @@ func TestNacos_E2E(t *testing.T) {
 	}
 }
 
-// TestNacos_EnvBootstrap_E2E 验证通过 blank import + CONFIG_PROVIDERS=nacos 自动装配真实 Nacos。
-func TestNacos_EnvBootstrap_E2E(t *testing.T) {
-	if os.Getenv("CONFIG_NACOS_ADDR") == "" && os.Getenv("CONFIG_NACOS_ENDPOINT") == "" {
-		t.Skip("skip e2e: set CONFIG_NACOS_ADDR or CONFIG_NACOS_ENDPOINT to run")
+// TestNacos_BootFile_E2E 验证通过独立 boot.yaml（WithBootFile）自动装配真实 Nacos。
+func TestNacos_BootFile_E2E(t *testing.T) {
+	cfg := e2eConfigFromTestEnv(t)
+
+	bootYAML := buildE2EBootYAML(cfg)
+	bootPath := filepath.Join(t.TempDir(), "boot.yaml")
+	if err := os.WriteFile(bootPath, []byte(bootYAML), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	t.Setenv("CONFIG_PROVIDERS", "nacos")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -112,15 +98,88 @@ func TestNacos_EnvBootstrap_E2E(t *testing.T) {
 	loader := config.NewLoader(
 		config.WithOptionalFile(),
 		config.WithoutEnv(),
-		config.WithEnvBootstrap(),
+		config.WithBootFile(bootPath),
 		config.WithTimeout(15*time.Second),
 	)
+	defer func() {
+		if closeErr := loader.Close(); closeErr != nil {
+			t.Errorf("Loader.Close() error = %v", closeErr)
+		}
+	}()
+
 	redacted, err := loader.RenderRedacted(ctx, "")
 	if err != nil {
-		t.Fatalf("WithEnvBootstrap RenderRedacted() error = %v", err)
+		t.Fatalf("WithBootFile RenderRedacted() error = %v", err)
 	}
 	if len(redacted) == 0 {
-		t.Fatal("WithEnvBootstrap RenderRedacted() returned empty map")
+		t.Fatal("WithBootFile RenderRedacted() returned empty map")
 	}
-	t.Logf("env bootstrap nacos ok: top_level_keys=%d", len(redacted))
+	t.Logf("boot.yaml nacos ok: top_level_keys=%d", len(redacted))
+}
+
+func e2eConfigFromTestEnv(t *testing.T) nacos.Config {
+	t.Helper()
+	rawAddr := strings.TrimSpace(os.Getenv("E2E_NACOS_ADDR"))
+	endpoint := strings.TrimSpace(os.Getenv("E2E_NACOS_ENDPOINT"))
+	if rawAddr == "" && endpoint == "" {
+		t.Skip("skip e2e: set E2E_NACOS_ADDR or E2E_NACOS_ENDPOINT to run")
+	}
+
+	var addrs []string
+	if rawAddr != "" {
+		for item := range strings.SplitSeq(rawAddr, ",") {
+			if trimmed := strings.TrimSpace(item); trimmed != "" {
+				addrs = append(addrs, trimmed)
+			}
+		}
+	}
+	return nacos.Config{
+		Addrs:     addrs,
+		Endpoint:  endpoint,
+		RegionID:  strings.TrimSpace(os.Getenv("E2E_NACOS_REGION")),
+		Namespace: strings.TrimSpace(os.Getenv("E2E_NACOS_NAMESPACE")),
+		Group:     strings.TrimSpace(os.Getenv("E2E_NACOS_GROUP")),
+		DataID:    strings.TrimSpace(os.Getenv("E2E_NACOS_DATAID")),
+		Username:  strings.TrimSpace(os.Getenv("E2E_NACOS_USERNAME")),
+		Password:  os.Getenv("E2E_NACOS_PASSWORD"),
+		AccessKey: strings.TrimSpace(os.Getenv("E2E_NACOS_ACCESS_KEY")),
+		SecretKey: os.Getenv("E2E_NACOS_SECRET_KEY"),
+	}
+}
+
+func buildE2EBootYAML(cfg nacos.Config) string {
+	var b strings.Builder
+	b.WriteString("nacos:\n")
+	if len(cfg.Addrs) > 0 {
+		b.WriteString("  addrs:\n")
+		for _, a := range cfg.Addrs {
+			fmt.Fprintf(&b, "    - %q\n", a)
+		}
+	}
+	if cfg.Endpoint != "" {
+		fmt.Fprintf(&b, "  endpoint: %q\n", cfg.Endpoint)
+	}
+	if cfg.RegionID != "" {
+		fmt.Fprintf(&b, "  region_id: %q\n", cfg.RegionID)
+	}
+	if cfg.Namespace != "" {
+		fmt.Fprintf(&b, "  namespace: %q\n", cfg.Namespace)
+	}
+	if cfg.Group != "" {
+		fmt.Fprintf(&b, "  group: %q\n", cfg.Group)
+	}
+	fmt.Fprintf(&b, "  data_id: %q\n", cfg.DataID)
+	if cfg.Username != "" {
+		fmt.Fprintf(&b, "  username: %q\n", cfg.Username)
+	}
+	if cfg.Password != "" {
+		fmt.Fprintf(&b, "  password: %q\n", cfg.Password)
+	}
+	if cfg.AccessKey != "" {
+		fmt.Fprintf(&b, "  access_key: %q\n", cfg.AccessKey)
+	}
+	if cfg.SecretKey != "" {
+		fmt.Fprintf(&b, "  secret_key: %q\n", cfg.SecretKey)
+	}
+	return b.String()
 }

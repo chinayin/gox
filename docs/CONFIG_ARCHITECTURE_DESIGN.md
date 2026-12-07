@@ -60,7 +60,7 @@ github.com/chinayin/gox/
 │   ├── env.go                      # 环境变量映射、CONFIG_* 引导变量过滤与单/双下划线策略
 │   ├── resolve.go                  # 全树 ${<scheme>:<target>} 单次扫描解析、$$ 转义、taintedPaths 脱敏
 │   ├── resolver_builtin.go         # 内置零依赖 Resolver：secretfile(基于 os.Root 白名单) / env
-│   ├── registry.go                 # 可选环境变量引导装配胶水（仅感知 CONFIG_PROVIDERS / CONFIG_TIMEOUT）
+│   ├── registry.go                 # 可选 boot.yaml 引导装配胶水（WithBootFile）与插件工厂注册表
 │   └── *_test.go                   # 完整单测矩阵 + Benchmark
 │
 ├── config/provider/nacos/          # [独立子模块] 独立 go.mod，tag: config/provider/nacos/v0.1.0
@@ -179,7 +179,7 @@ func WithProvider(providers ...Provider) Option
 func WithResolver(resolvers ...Resolver) Option
 func WithFileResolverRoots(dirs ...string) Option // 内置 secretfile 根目录白名单（基于 Go 1.26 os.Root，默认 ["/run/secrets", "/etc/secrets"]）
 func WithAllowEnvRef(allow bool) Option           // 默认 false：环境变量值不触发 ${...} 展开，防恶意注入
-func WithEnvBootstrap() Option                    // 按 CONFIG_PROVIDERS / CONFIG_TIMEOUT 自动装配已注册驱动
+func WithBootFile(path string) Option             // 指定可选的独立引导文件（如 config/boot.yaml），不存在则静默跳过
 func WithTimeout(d time.Duration) Option          // 默认 10s
 ```
 
@@ -254,7 +254,7 @@ flowchart TD
     S1["1. 内嵌默认基底\nWithDefaultYAML -> rawbytes + yaml"] --> S2
     S2["2. 主配置文件\npath -> file (不存在且开启 WithOptionalFile 则跳过)"] --> S3
     S3["3. 多环境覆盖文件 (可选)\nWithOverlayFiles -> file"] --> S4
-    S4["4. 远端 Provider 覆盖层 (按序)\nWithProvider / CONFIG_PROVIDERS -> rawbytes"] --> S5
+    S4["4. 远端 Provider 覆盖层 (按序)\nWithProvider / WithBootFile -> rawbytes"] --> S5
     S5["5. 本地局部覆盖\n<name>.local.yaml (存在即合并; WithoutLocalFile 可关)"] --> S6
     S6["6. 配置层 ${scheme:target} 单次展开\n(ScopedResolver.NewScope 单次去重缓存 + taintedPaths 记录)"] --> S7
     S7["7. 环境变量覆写\n(剔除 CONFIG_*; 无前缀仅覆写配置树已有叶子键; WithAllowEnvRef 默认 false)"] --> S8
@@ -280,39 +280,47 @@ flowchart TD
 
 ## 6. 独立插件子模块：Nacos 与 阿里云 KMS 最佳实践
 
-### 6.1 统一引导环境变量（`WithEnvBootstrap()`）
+### 6.1 独立引导文件 `boot.yaml`（`WithBootFile()`）
 
-核心 `config` 包仅感知 `CONFIG_PROVIDERS` 与 `CONFIG_TIMEOUT`，各子模块参数完全自闭在子模块内：
+为了避免在环境变量里发明一堆非标准的魔法变量名（如 `CONFIG_NACOS_*` / `CONFIG_KMS_*`），且让业务 `server.yaml` 保持 100% 纯净，基础设施连接配置统一收敛到可选的 **`config/boot.yaml`**（存在则加载，不存在则自动静默跳过）：
 
-| 所属模块 | 环境变量 | 默认值 | 说明 |
-|---|---|---|---|
-| `config` 核心 | `CONFIG_PROVIDERS` | `file` | 逗号分隔的覆盖源，如 `file`、`nacos`、`nacos,file` |
-| `config` 核心 | `CONFIG_TIMEOUT` | `10s` | 远端拉取与 KMS 解析总超时 |
-| `config/provider/nacos` | `CONFIG_NACOS_ADDR` | 空 | Nacos HTTP 地址列表（逗号分隔） |
-| `config/provider/nacos` | `CONFIG_NACOS_NAMESPACE` | 空 | Nacos Namespace ID（环境隔离） |
-| `config/provider/nacos` | `CONFIG_NACOS_GROUP` | `DEFAULT_GROUP` | Nacos Group |
-| `config/provider/nacos` | `CONFIG_NACOS_DATAID` | 空 | Nacos DataID |
-| `config/provider/nacos` | `CONFIG_NACOS_FORMAT` | `yaml` | `yaml` / `json` |
-| `config/provider/nacos` | `CONFIG_NACOS_AUTH_MODE` | `auto` | `auto`（优先 RAM/STS）/ `basic` / `none` |
-| `config/provider/nacos` | `CONFIG_NACOS_USERNAME` / `PASSWORD` | 空 | 仅 `basic` 模式 |
-| `config/resolver/alikms` | `CONFIG_KMS_AUTH_MODE` | `client_key` | `client_key`（默认，KMS 3.0 AAP ClientKey，适用面最广）/ `oidc`（ACK RRSA/OIDC）/ `ram`（ECS RAM Role/默认凭据链） |
-| `config/resolver/alikms` | `CONFIG_KMS_PREFIX` | 空 | 可选凭据名前缀（如 `dev`/`uat`/`prod`/`aws-us-dev`/`aws-sg-prod`）；留空原样查找，`/` 开头绝对路径跳过前缀 |
-| `config/resolver/alikms` | `CONFIG_KMS_REGION` | 空 | 阿里云区域（如 `cn-hangzhou`） |
-| `config/resolver/alikms` | `CONFIG_KMS_ENDPOINT` | 空 | KMS VPC 内网 Endpoint |
-| `config/resolver/alikms` | `CONFIG_KMS_CLIENT_KEY_FILE` / `PASSWORD` / `CA_FILE` | 空 | `client_key` 模式凭证（同时支持在 Go 结构体/本地配置中显式传入 `alikms.Config`） |
+- 支持同名 `config/boot.local.yaml` 覆盖，并支持在任意区块内通过 `enabled: false` 临时关闭（例如本机离线联调关闭 `nacos`）；
+- `boot.yaml` 内部自动展开零依赖 `${env:...}` 与 `${secretfile:...}` 占位符，鉴权密码无需落明文进 Git，同时支持标准环境变量覆写；
+- `Loader.Close()` 幂等关闭所有由 `WithBootFile` 创建的远端客户端与临时密码文件。
+
+```yaml
+# config/boot.yaml（可选）
+nacos:
+  addrs: ["mse-example.nacos.aliyuncs.com:8848"]
+  namespace: go-dev
+  group: DEFAULT_GROUP
+  data_ids: ["common.yaml", "order-svc.yaml"]
+  # username: "${env:NACOS_USERNAME}"
+  # password: "${env:NACOS_PASSWORD}"
+  # allow_snapshot_fallback: false # 默认 false（K8s Fail-Fast）；ECS 容灾可按需设为 true
+
+kms:
+  region_id: cn-beijing
+  endpoint: "kst-example.cryptoservice.kms.aliyuncs.com"
+  prefix: dev
+  client_key_file: /var/run/secrets/kms/clientKey.json
+  client_key_password_file: /var/run/secrets/kms/pass.txt
+```
 
 ### 6.2 `config/provider/nacos`：薄封装官方 `nacos-sdk-go/v2`
 
 - 位于独立子模块（不污染 `gox` 根 `go.mod`），直接薄封装官方 `github.com/nacos-group/nacos-sdk-go/v2`，原生同时支持 **自建开源 Nacos（`none` / `basic`）** 与 **阿里云 MSE Nacos（`AccessKey`/`SecretKey` / `RAMRoleName`）**。
+- 支持单 `data_id`（`NewProvider`）与多 `data_ids`（`NewProviders`，共享单一底层连接并引用计数释放，按顺序纯内存深合并，绝不覆写本地磁盘业务文件）。
 - 薄封装层内置 3 项生产兜底：
-  1. 强制开启 `NotLoadCacheAtStart: true` 与 `DisableUseSnapShot: true`，远端不可达时 Fail-Fast，严禁静默回退旧缓存；
-  2. `CacheDir`/`LogDir` 默认指向 `os.TempDir()` 且可通过 `nacos.Config` 自定义，`LogLevel: "warn"` 避免日志刷屏；
-  3. 单例复用 `IConfigClient`，`Close()` 增加超时保护规避断网阻塞。
+  1. 开放 `AllowSnapshotFallback` 选项（默认 `false`，设置 `NotLoadCacheAtStart=true` / `DisableUseSnapShot=true` 契合 K8s Fail-Fast；ECS 离线容灾场景可显式设为 `true` 启用本地快照回退）；
+  2. `CacheDir`/`LogDir` 默认指向 `os.TempDir()` 且可通过 `nacos.Config` 自定义，`LogLevel` 默认 `"warn"` 避免日志刷屏；
+  3. 同一组多 `data_ids` 共享单一 `IConfigClient`，`Close()` 增加超时保护规避断网阻塞。
+- **部署选型兼容**：既支持本子模块的**应用内 SDK 内存拉取**（纯 Go 全环境一致、便于后续平滑扩展 `ListenConfig` 热更），也天然兼容**进程外拉取落盘 + `gox/config` 只读本地文件**（适合多语言 Node.js/Python 或零 Nacos 依赖服务）。
 
 ### 6.3 `config/resolver/alikms`：薄封装官方 `alibabacloud-secretsmanager-client-go-v2`
 
 - 位于独立子模块（不污染 `gox` 根 `go.mod`），选用阿里云持续维护的最新官方 SDK **`alibabacloud-secretsmanager-client-go-v2`**（替代 2023 年停更的 `alibabacloud-dkms-gcs-go-sdk`），底层单一 SDK 即覆盖 `ClientKey` 及未来可扩展的 `ACK OIDC JWT` / `ECS Instance Identity` / `AWS EKS OIDC`。
-- 1. **一期聚焦 `ClientKey` 认证（适用面最广）**：通过 `alikms.Config` 或 `CONFIG_KMS_*` 配置 `Endpoint`、`ClientKeyFile`、`ClientKeyPasswordFile`（或 `ClientKeyPassword`）、`CAFile`、`Prefix`；未来按需扩展 `WithACKOidcJwt` 等无需引入新 SDK。
+- 1. **一期聚焦 `ClientKey` 认证（适用面最广）**：通过 `boot.yaml` 或 `alikms.Config` 配置 `Endpoint`、`RegionID`、`ClientKeyFile`、`ClientKeyPasswordFile`（或 `ClientKeyPassword`）、`CAFile`、`Prefix`；未来按需扩展 `WithACKOidcJwt` 等无需引入新 SDK。
 - 2. **多环境相对/绝对路径规则**：`Prefix` 支持 `dev`/`uat`/`prod`/`aws-us-dev`/`aws-sg-prod` 或留空；相对路径自动拼接前缀，`/` 开头绝对路径（如 `${kms:/shared/ai/ocr#api_key}`）跳过前缀；禁止 `..` 路径穿越；安全底线由阿里云 AAP/RAM 前缀策略强制兜底。
 - 3. **实现 `ScopedResolver`（单次加载 `singleflight` 去重）**：长期复用单一底层 KMS 客户端，每次 `LoadContext`/`Render` 调 `NewScope()` 创建临时去重作用域，同条 DSN 引用 `#AccountName` + `#AccountPassword` 仅触发 1 次 KMS RPC，加载结束即释放；JSON 提取强制 `UseNumber()`；捕获 `*tea.SDKError` 仅保留 `Code`/`StatusCode` 不泄露原始响应。
 
@@ -320,15 +328,16 @@ flowchart TD
 
 ## 7. 四种运行环境的统一 Go 落地方式
 
-同一份 Go 代码，无需修改，靠环境变量平滑切换：
+同一份 Go 代码，无需修改，靠可选 `boot.yaml` 平滑切换：
 
 ```go
 loader := config.NewLoader(
+	config.WithBootFile("config/boot.yaml"), // 无 boot.yaml 时完全离线本地运行
 	config.WithEnvPrefix("APP"),
 	config.WithEnvDelimiter("__"),
 	config.WithStrictKeys(),
-	config.WithEnvBootstrap(), // 未设 CONFIG_PROVIDERS 时完全离线本地运行
 )
+defer loader.Close()
 
 var cfg AppConfig
 if err := loader.LoadContext(ctx, configPath, &cfg); err != nil {
@@ -338,10 +347,10 @@ if err := loader.LoadContext(ctx, configPath, &cfg); err != nil {
 
 | 运行环境 | 配置加载方式 | 外部依赖 |
 |---|---|---|
-| **本机 `go run`** | `config/server.yaml` + `config/server.local.yaml` | 零云依赖，断网可跑 |
+| **本机 `go run`** | `config/server.yaml` + `config/server.local.yaml`（可用 `boot.local.yaml` 关闭远端） | 零云依赖，断网可跑 |
 | **Docker Compose** | 挂载 `config/server.local.yaml` 或传环境变量 | 零云依赖 |
-| **ECS / 虚拟机** | `config/server.yaml` + `CONFIG_PROVIDERS=nacos` + ECS RAM Role / AAP ClientKey | 进程内短连接启动拉取 |
-| **Kubernetes** | 挂载 Secret `.local.yaml`，或设 `CONFIG_PROVIDERS=nacos` + ACK RRSA 进程内直连 | 无需 InitContainer |
+| **ECS / 虚拟机** | `config/boot.yaml` + `config/server.yaml` + ECS RAM Role / AAP ClientKey | 进程内短连接启动拉取（可选快照容灾） |
+| **Kubernetes** | 挂载 ConfigMap `boot.yaml` / `server.yaml` + Secret 挂载 ClientKey，或进程外拉取落盘 | 无需强绑 InitContainer |
 
 ---
 
@@ -376,7 +385,7 @@ if err := loader.LoadContext(ctx, configPath, &cfg); err != nil {
    - `os.Root` 拦截 `../` 与软链逃逸；拒绝目录/超 1 MiB 文件；默认 `WithAllowEnvRef(false)` 阻断 Env 注入；
    - `?version=ACSCurrent#AccountPassword` RFC 3986 顺序与 `kms-cipher` Base64 `+`/`/`/`=` 完整保留。
 9. **报错脱敏与 `RenderRedacted`**：明文密钥落入 `int` 字段触发 `mapstructure` 报错时，断言 `err.Error()` **不含明文**；`RenderRedacted` 遮蔽全部 `taintedPaths` 与敏感键。
-10. **`ScopedResolver` 去重与 `CONFIG_KMS_PREFIX`**：同条 DSN 引用同一 Secret 的 2 个字段仅触发 1 次 mock RPC；不同 `LoadContext` 之间不复用陈旧缓存；前缀拼接正确。
+10. **`ScopedResolver` 去重与 `prefix` 规则**：同条 DSN 引用同一 Secret 的 2 个字段仅触发 1 次 mock RPC；不同 `LoadContext` 之间不复用陈旧缓存；相对路径前缀拼接与绝对路径跳过前缀正确。
 11. **超时与错误链**：慢速 mock Provider/Resolver 超时退出无 goroutine 泄漏；`LoadDirectory[T]` 校验失败仅命中 `ErrValidationFailed`。
 12. **Benchmark 对比**：对比新 `koanf/v2` 与旧 `viper` 的加载耗时、内存分配与二进制体积。
 
@@ -385,5 +394,5 @@ if err := loader.LoadContext(ctx, configPath, &cfg); err != nil {
 | 批次 | 内容 |
 |---|---|
 | **阶段 A（核心重构）** | 移除 `viper` / `creasty/defaults` / `Defaultable` / `GetViper()`；落地 `koanf/v2` 无状态 `Loader`、`WithDefaultYAML`/`WithOptionalFile`/`WithOverlayFiles`/`WithStrictKeys`/`WithEnvDelimiter`、内置 JSON(`UseNumber`) 解析器、泛型 `LoadDirectory[T]`、`Render`/`RenderRedacted`、全量单测与 Benchmark；清理旧草稿 `docs/CONFIG_DEFAULTS_DESIGN.md`。 |
-| **阶段 B（`${...}` 解析管线）** | 落地 `Provider` / `Resolver` / `ScopedResolver`、`WithProvider`/`WithResolver`/`WithFileResolverRoots`/`WithAllowEnvRef`/`WithEnvBootstrap`/`WithTimeout`、单次非递归 `${scheme:target}` 展开（含 DSN 拼接与 `$$` 转义）、`taintedPaths` 报错脱敏、内置 `secretfile`(`os.Root`) & `env` Resolver 及完整安全单测。 |
-| **阶段 C（独立驱动子模块）** | 落地独立子模块 `config/provider/nacos`（标准库 `net/http` OpenAPI）与 `config/resolver/alikms`（共享/专属 KMS 3.0 双模式、`CONFIG_KMS_PREFIX`、`ScopedResolver` + `singleflight` 去重）及多模块 CI 矩阵。 |
+| **阶段 B（`${...}` 解析管线与 `boot.yaml`）** | 落地 `Provider` / `Resolver` / `ScopedResolver`、`WithProvider`/`WithResolver`/`WithFileResolverRoots`/`WithAllowEnvRef`/`WithBootFile`/`WithTimeout`/`Loader.Close()`、单次非递归 `${scheme:target}` 展开（含 DSN 拼接与 `$$` 转义）、`taintedPaths` 报错脱敏、内置 `secretfile`(`os.Root`) & `env` Resolver 及完整安全单测。 |
+| **阶段 C（独立驱动子模块）** | 落地独立子模块 `config/provider/nacos`（`nacos-sdk-go/v2`、多 `data_ids` 共享连接、`AllowSnapshotFallback` 可配）与 `config/resolver/alikms`（`alibabacloud-secretsmanager-client-go-v2`、`ClientKey`、`Prefix`、`ScopedResolver` + `singleflight` 去重）及多模块 CI 矩阵。 |

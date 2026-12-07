@@ -22,19 +22,12 @@ import (
 )
 
 const (
-	schemeKMS          = "kms"
-	defaultStage       = "ACSCurrent"
-	defaultEnvRegion   = "CONFIG_KMS_REGION"
-	defaultEnvEndpoint = "CONFIG_KMS_ENDPOINT"
-	defaultEnvCAFile   = "CONFIG_KMS_CA_FILE"
-	defaultEnvKeyFile  = "CONFIG_KMS_CLIENT_KEY_FILE"
-	defaultEnvPassFile = "CONFIG_KMS_CLIENT_KEY_PASSWORD_FILE" //nolint:gosec // 环境变量名常量，非凭据本身
-	defaultEnvPass     = "CONFIG_KMS_CLIENT_KEY_PASSWORD"      //nolint:gosec // 环境变量名常量，非凭据本身
-	defaultEnvPrefix   = "CONFIG_KMS_PREFIX"
+	schemeKMS    = "kms"
+	defaultStage = "ACSCurrent"
 )
 
 // Config 定义阿里云 KMS 3.0 凭据管家（AAP ClientKey）连接配置。
-// 支持在业务本地配置文件/Go 代码中显式传入，也支持通过 CONFIG_KMS_* 环境变量自动构造。
+// 支持在独立 boot.yaml（config.WithBootFile）或 Go 代码中显式传入。
 type Config struct {
 	RegionID              string `mapstructure:"region_id"`                // 阿里云区域（如 "cn-hangzhou"）
 	Endpoint              string `mapstructure:"endpoint"`                 // KMS 实例内网网关（如 "<instanceId>.cryptoservice.kms.aliyuncs.com"）
@@ -73,8 +66,12 @@ var (
 )
 
 func init() {
-	config.RegisterResolverFactory(schemeKMS, func(_ context.Context) (config.Resolver, error) {
-		return newResolverFromEnvIfConfigured()
+	config.RegisterResolverFactory(schemeKMS, func(_ context.Context, raw map[string]any) (config.Resolver, error) {
+		var cfg Config
+		if err := config.DecodeMap(raw, &cfg); err != nil {
+			return nil, err
+		}
+		return NewResolver(cfg)
 	})
 }
 
@@ -89,32 +86,6 @@ func NewResolver(cfg Config) (*Resolver, error) {
 		prefix:  normalizePrefix(normalized.Prefix),
 		builder: defaultSecretClientBuilder,
 	}, nil
-}
-
-// NewResolverFromEnv 从 CONFIG_KMS_* 环境变量读取配置并创建阿里云 KMS 解析器。
-func NewResolverFromEnv() (*Resolver, error) {
-	return NewResolver(configFromEnv())
-}
-
-func newResolverFromEnvIfConfigured() (config.Resolver, error) {
-	cfg := configFromEnv()
-	// 本地离线开发未配置 KMS 时返回 (nil, nil) 静默跳过，不阻塞非 KMS 服务启动
-	if cfg.Endpoint == "" && cfg.ClientKeyFile == "" {
-		return nil, nil //nolint:nilnil // ResolverFactory 契约约定返回 (nil, nil) 表示跳过装配
-	}
-	return NewResolver(cfg)
-}
-
-func configFromEnv() Config {
-	return Config{
-		RegionID:              strings.TrimSpace(os.Getenv(defaultEnvRegion)),
-		Endpoint:              strings.TrimSpace(os.Getenv(defaultEnvEndpoint)),
-		CAFile:                strings.TrimSpace(os.Getenv(defaultEnvCAFile)),
-		ClientKeyFile:         strings.TrimSpace(os.Getenv(defaultEnvKeyFile)),
-		ClientKeyPasswordFile: strings.TrimSpace(os.Getenv(defaultEnvPassFile)),
-		ClientKeyPassword:     os.Getenv(defaultEnvPass),
-		Prefix:                strings.TrimSpace(os.Getenv(defaultEnvPrefix)),
-	}
 }
 
 // Scheme 返回协议名 "kms"，对应占位符 ${kms:<secret-name>[?version=<stage>][#<json-key>]}。
