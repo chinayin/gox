@@ -22,6 +22,12 @@ func (a *Adapter) GetName() string {
 	if a.cmd.Short != "" {
 		return a.cmd.Short
 	}
+	if name := a.cmd.Name(); name != "" {
+		return name
+	}
+	if a.cmd.Use != "" {
+		return a.cmd.Use
+	}
 	return "App"
 }
 

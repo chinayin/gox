@@ -1,5 +1,7 @@
 # Validator
 
+[中文文档](README_CN.md)
+
 Data validation package based on go-playground/validator, providing unified validation interface and custom validation rules with i18n support.
 
 ## Features
@@ -56,7 +58,7 @@ Common rules: `required`, `email`, `url`, `min`, `max`, `oneof`, `datetime`, `ip
 
 For complete documentation and advanced usage, see [doc.go](./doc.go) or [pkg.go.dev](https://pkg.go.dev/github.com/chinayin/gox/validator)
 
-中文文档请查看 [README_zh.md](./README_zh.md)
+中文文档请查看 [README_CN.md](./README_CN.md)
 
 ## Related Packages
 

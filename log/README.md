@@ -1,5 +1,7 @@
 # Log
 
+[中文文档](README_CN.md)
+
 Logging package based on `log/slog` interface.
 
 ## Features
@@ -37,7 +39,7 @@ func main() {
 import zaplog "github.com/chinayin/gox/log/zap"
 
 func main() {
-    logger, err := zaplog.New(log.Options{
+    logger, err := zaplog.NewLogger(log.Options{
         Level:  log.LevelInfo,
         Format: log.FormatJSON,
         Output: log.OutputStdout,
@@ -45,7 +47,8 @@ func main() {
     if err != nil {
         panic(err)
     }
-    
+    defer logger.Close()
+
     logger.Info("application started", "port", 8080)
 }
 ```
@@ -116,18 +119,33 @@ logger, _ := log.New(log.Options{
 ### Core Functions
 
 ```go
-func New(opts Options) (*slog.Logger, error)
+func New(opts Options) (*Logger, error)
 func NewWithHandler(handler slog.Handler) *slog.Logger
+func NewWithCloser(handler slog.Handler, closeFn func() error) *Logger
+func NewNop() *Logger
 func DefaultOptions() Options
+func (l *Logger) Close() error
+```
+
+### Caller Format Constants
+
+```go
+log.CallerRelative // Default: trim module/repo root prefix (e.g. internal/fetcher/fetcher.go:156)
+log.CallerShort    // Short: keep parent dir + file (e.g. fetcher/fetcher.go:156)
+log.CallerFull     // Full: original Go slog full path (zero trimming overhead)
 ```
 
 ### Options
 
 ```go
 type Options struct {
-    Level  string // debug, info, warn, error
-    Format string // json, console
-    Output string // stdout, stderr, /path/to/file
+    Level        string                                // debug, info, warn, error (case-insensitive)
+    Format       string                                // json, console (case-insensitive)
+    Output       string                                // stdout, stderr, /path/to/file
+    AddCaller    bool                                  // include caller source info (true in DefaultOptions)
+    CallerFormat string                                // relative (default), short, full
+    CallerPrefix string                                // optional explicit prefix to trim
+    ContextAttrs func(ctx context.Context) []slog.Attr // optional ctx extractor (e.g. request_id, trace_id)
 }
 ```
 
@@ -142,7 +160,7 @@ With Zap: zaplog.New() → zapslog → zap (high-perf)
 
 For complete documentation and advanced usage, see [doc.go](./doc.go) or [pkg.go.dev](https://pkg.go.dev/github.com/chinayin/gox/log)
 
-中文文档请查看 [README_zh.md](./README_zh.md)
+中文文档请查看 [README_CN.md](./README_CN.md)
 
 ## Related Packages
 

@@ -20,7 +20,12 @@ func TestAdapter_GetName(t *testing.T) {
 		},
 		{
 			name:     "only use",
-			cmdShort: "myapp",
+			cmdUse:   "myapp",
+			expected: "myapp",
+		},
+		{
+			name:     "only use with args",
+			cmdUse:   "myapp [flags]",
 			expected: "myapp",
 		},
 		{

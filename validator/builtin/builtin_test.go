@@ -2,6 +2,7 @@ package builtin
 
 import (
 	"errors"
+	"math"
 	"testing"
 
 	"github.com/go-playground/locales/en"
@@ -59,6 +60,8 @@ func TestValidateSnowflakeID_Kinds(t *testing.T) {
 		{"uint positive", uintCase{ID: 1}, false},
 		{"uint zero", uintCase{ID: 0}, true},
 		{"uint64 positive", uint64Case{ID: 9876543210}, false},
+		{"uint64 max int64", uint64Case{ID: math.MaxInt64}, false},
+		{"uint64 overflow int64", uint64Case{ID: uint64(math.MaxInt64) + 1}, true},
 		{"string numeric", stringCase{ID: "1234567890123456789"}, false},
 		{"string empty", stringCase{ID: ""}, true},
 		{"string non-numeric", stringCase{ID: "abc"}, true},

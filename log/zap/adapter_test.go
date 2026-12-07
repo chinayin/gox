@@ -1,7 +1,12 @@
 package zap
 
 import (
+	"context"
+	"encoding/json"
+	"log/slog"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/chinayin/gox/log"
@@ -81,9 +86,13 @@ func TestParseLevel(t *testing.T) {
 		expected zapcore.Level
 	}{
 		{"debug", zapcore.DebugLevel},
+		{"DEBUG", zapcore.DebugLevel},
 		{"info", zapcore.InfoLevel},
+		{" INFO ", zapcore.InfoLevel},
 		{"warn", zapcore.WarnLevel},
+		{"WARN", zapcore.WarnLevel},
 		{"error", zapcore.ErrorLevel},
+		{"ERROR", zapcore.ErrorLevel},
 		{"invalid", zapcore.InfoLevel}, // default
 	}
 
@@ -160,5 +169,130 @@ func TestNewHandler_WithFileOutput(t *testing.T) {
 		t.Errorf("directory should be created: %v", err)
 	} else if !info.IsDir() {
 		t.Errorf("%s should be a directory", dirPath)
+	}
+}
+
+func TestNewLogger_FileOutputAndClose(t *testing.T) {
+	tmpDir := t.TempDir()
+	logFile := tmpDir + "/zap/app.log"
+
+	logger, err := NewLogger(log.Options{
+		Level:     "DEBUG",
+		Format:    "JSON",
+		Output:    logFile,
+		AddCaller: true,
+	})
+	if err != nil {
+		t.Fatalf("NewLogger() error = %v", err)
+	}
+
+	logger.Debug("zap message", "k", "v")
+
+	if err := logger.Close(); err != nil {
+		t.Fatalf("first Close() error = %v", err)
+	}
+	if err := logger.Close(); err != nil {
+		t.Fatalf("second Close() error = %v", err)
+	}
+
+	content, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatalf("ReadFile() error = %v", err)
+	}
+	if !strings.Contains(string(content), `"msg":"zap message"`) {
+		t.Errorf("expected JSON log message in file, got: %s", string(content))
+	}
+}
+
+func TestNewLogger_StdoutClose(t *testing.T) {
+	logger, err := NewLogger(log.DefaultOptions())
+	if err != nil {
+		t.Fatalf("NewLogger() error = %v", err)
+	}
+	if err := logger.Close(); err != nil {
+		t.Errorf("Close() on stdout should ignore ENOTTY/EINVAL, got: %v", err)
+	}
+}
+
+func TestNewLogger_CallerFormatsAndContextAttrs(t *testing.T) {
+	type ctxKey string
+	const traceKey ctxKey = "trace_id"
+
+	tests := []struct {
+		name         string
+		callerFormat string
+		checkCaller  func(t *testing.T, caller string)
+	}{
+		{
+			name:         "relative trims repo root",
+			callerFormat: log.CallerRelative,
+			checkCaller: func(t *testing.T, caller string) {
+				if !strings.HasPrefix(caller, "log/zap/adapter_test.go:") {
+					t.Errorf("caller = %q, want prefix log/zap/adapter_test.go:", caller)
+				}
+			},
+		},
+		{
+			name:         "short keeps parent and file",
+			callerFormat: log.CallerShort,
+			checkCaller: func(t *testing.T, caller string) {
+				if !strings.HasPrefix(caller, "zap/adapter_test.go:") {
+					t.Errorf("caller = %q, want prefix zap/adapter_test.go:", caller)
+				}
+			},
+		},
+		{
+			name:         "full keeps absolute path",
+			callerFormat: log.CallerFull,
+			checkCaller: func(t *testing.T, caller string) {
+				if strings.HasPrefix(caller, "log/zap/") || !strings.Contains(caller, "/log/zap/adapter_test.go:") {
+					t.Errorf("caller = %q, want full path containing /log/zap/adapter_test.go:", caller)
+				}
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logFile := filepath.Join(t.TempDir(), tt.name+".log")
+			logger, err := NewLogger(log.Options{
+				Level:        log.LevelInfo,
+				Format:       log.FormatJSON,
+				Output:       logFile,
+				AddCaller:    true,
+				CallerFormat: tt.callerFormat,
+				ContextAttrs: func(ctx context.Context) []slog.Attr {
+					if tid, ok := ctx.Value(traceKey).(string); ok && tid != "" {
+						return []slog.Attr{slog.String("trace_id", tid)}
+					}
+					return nil
+				},
+			})
+			if err != nil {
+				t.Fatalf("NewLogger() error = %v", err)
+			}
+
+			ctx := context.WithValue(context.Background(), traceKey, "trace-xyz")
+			logger.InfoContext(ctx, "caller check")
+			if err := logger.Close(); err != nil {
+				t.Fatalf("Close() error = %v", err)
+			}
+
+			data, err := os.ReadFile(logFile)
+			if err != nil {
+				t.Fatalf("ReadFile() error = %v", err)
+			}
+			var rec struct {
+				Caller  string `json:"caller"`
+				TraceID string `json:"trace_id"`
+			}
+			if err := json.Unmarshal(data, &rec); err != nil {
+				t.Fatalf("json.Unmarshal() error = %v, raw = %s", err, string(data))
+			}
+			tt.checkCaller(t, rec.Caller)
+			if rec.TraceID != "trace-xyz" {
+				t.Errorf("trace_id = %q, want trace-xyz", rec.TraceID)
+			}
+		})
 	}
 }

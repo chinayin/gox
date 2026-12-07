@@ -1,5 +1,7 @@
 # CLI
 
+[English](README.md)
+
 为 Go 应用提供专业的命令行输出格式化。
 
 ## 特性

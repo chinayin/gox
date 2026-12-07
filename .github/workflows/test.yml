@@ -8,25 +8,35 @@ on:
       - 'v*'
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
-    name: Test
+    name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       matrix:
         os: [ ubuntu-latest ]
-
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
 
       - name: Set up Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
 
       - name: Download dependencies
-        run: go mod download
+        run: |
+          go mod download
+          (cd config/provider/nacos && go mod download)
+          (cd config/resolver/alikms && go mod download)
 
       - name: Run tests
         run: make coverage

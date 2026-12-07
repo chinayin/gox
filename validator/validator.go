@@ -1,6 +1,7 @@
 package validator
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -95,12 +96,24 @@ func Validate(v any) error {
 // Validate 验证结构体
 // 返回的错误已经翻译为当前 locale
 func (v *Validator) Validate(data any) error {
-	err := v.validate.Struct(data)
+	return v.translateError(v.validate.Struct(data))
+}
+
+// ValidateCtx 使用上下文验证结构体，返回的错误已经翻译为当前 locale
+func (v *Validator) ValidateCtx(ctx context.Context, data any) error {
+	return v.translateError(v.validate.StructCtx(ctx, data))
+}
+
+// ValidateVar 按指定规则标签验证单个变量，返回的错误已经翻译为当前 locale
+func (v *Validator) ValidateVar(field any, tag string) error {
+	return v.translateError(v.validate.Var(field, tag))
+}
+
+func (v *Validator) translateError(err error) error {
 	if err == nil {
 		return nil
 	}
 
-	// 如果是验证错误，返回翻译后的错误
 	var validationErrors validator.ValidationErrors
 	if errors.As(err, &validationErrors) {
 		return &TranslatedError{
@@ -180,5 +193,10 @@ func (e *TranslatedError) Errors() []string {
 
 // ValidationErrors 返回原始的验证错误（用于高级用法）
 func (e *TranslatedError) ValidationErrors() validator.ValidationErrors {
+	return e.errors
+}
+
+// Unwrap 返回底层 validator.ValidationErrors，支持标准 errors.As
+func (e *TranslatedError) Unwrap() error {
 	return e.errors
 }

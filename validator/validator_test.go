@@ -1,8 +1,12 @@
 package validator
 
 import (
+	"context"
+	"errors"
 	"sync"
 	"testing"
+
+	gvalidator "github.com/go-playground/validator/v10"
 )
 
 func TestNew_InvalidLocaleOptionPanics(t *testing.T) {
@@ -290,6 +294,73 @@ func TestTranslatedError(t *testing.T) {
 				t.Errorf("Error message = %s, should contain '邮箱'", errMsg)
 			}
 		})
+	}
+}
+
+func TestTranslatedError_Unwrap(t *testing.T) {
+	v := New()
+	err := v.Validate(struct {
+		Email string `validate:"required,email"`
+	}{Email: "invalid"})
+	if err == nil {
+		t.Fatal("expected error")
+	}
+
+	var validationErrs gvalidator.ValidationErrors
+	if !errors.As(err, &validationErrs) {
+		t.Fatalf("errors.As(err, &ValidationErrors) = false, err = %T", err)
+	}
+	if len(validationErrs) != 1 || validationErrs[0].Field() != "Email" {
+		t.Errorf("unexpected unwrapped validation errors: %+v", validationErrs)
+	}
+}
+
+func TestWithTagName(t *testing.T) {
+	type req struct {
+		UserEmail string `json:"user_email,omitempty" validate:"required,email"`
+		Ignored   string `json:"-" validate:"required"`
+	}
+
+	v := New(WithTagName("json"))
+	err := v.Validate(req{UserEmail: "bad", Ignored: ""})
+	if err == nil {
+		t.Fatal("expected validation error")
+	}
+
+	var te *TranslatedError
+	if !errors.As(err, &te) {
+		t.Fatalf("expected *TranslatedError, got %T", err)
+	}
+	msgs := te.Errors()
+	if len(msgs) != 2 {
+		t.Fatalf("expected 2 errors, got %d: %v", len(msgs), msgs)
+	}
+	if !contains(msgs[0], "user_email") {
+		t.Errorf("expected json tag name 'user_email' in %q", msgs[0])
+	}
+	if !contains(msgs[1], "Ignored") {
+		t.Errorf("expected fallback Go field name 'Ignored' in %q", msgs[1])
+	}
+}
+
+func TestValidator_ValidateVarAndCtx(t *testing.T) {
+	v := New(WithLocale("zh"))
+
+	if err := v.ValidateVar("bad-email", "email"); err == nil || !contains(err.Error(), "邮箱") {
+		t.Errorf("ValidateVar() = %v, want translated chinese email error", err)
+	}
+	if err := v.ValidateVar("a@b.com", "email"); err != nil {
+		t.Errorf("ValidateVar(valid) = %v, want nil", err)
+	}
+
+	type payload struct {
+		Name string `validate:"required"`
+	}
+	if err := v.ValidateCtx(context.Background(), payload{}); err == nil {
+		t.Error("ValidateCtx(empty) = nil, want error")
+	}
+	if err := v.ValidateCtx(context.Background(), payload{Name: "ok"}); err != nil {
+		t.Errorf("ValidateCtx(valid) = %v, want nil", err)
 	}
 }
 
