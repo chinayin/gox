@@ -25,7 +25,7 @@ var (
 	// ErrInvalidTarget 传入的 target 不是非空结构体指针。
 	ErrInvalidTarget = errors.New("gox/config: target must be a non-nil pointer to struct")
 
-	// ErrProviderNotFound 引导环境变量指定的 Provider 未注册。
+	// ErrProviderNotFound boot.yaml 引导区块指定的 Provider 未注册。
 	ErrProviderNotFound = errors.New("gox/config: provider not registered")
 
 	// ErrResolverNotFound 引用占位符对应的 Resolver 未注册。

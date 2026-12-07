@@ -1,5 +1,7 @@
 # idgen
 
+[English](README.md)
+
 统一的 ID 生成器包。
 
 ## 特性

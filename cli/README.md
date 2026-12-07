@@ -1,5 +1,7 @@
 # CLI
 
+[中文文档](README_CN.md)
+
 Professional command-line output formatting for Go applications.
 
 ## Features
@@ -115,7 +117,7 @@ type CommandAdapter interface {
 
 For complete documentation and advanced usage, see [doc.go](./doc.go) or [pkg.go.dev](https://pkg.go.dev/github.com/chinayin/gox/cli)
 
-中文文档请查看 [README_zh.md](./README_zh.md)
+中文文档请查看 [README_CN.md](./README_CN.md)
 
 ## Related Packages
 

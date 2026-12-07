@@ -15,7 +15,7 @@
 
 1. **环境变量盲区（`viper#761`）**：`AutomaticEnv()` 仅对已知键生效，迫使业务在 `config.yaml` 保留大量“禁止删除”的空占位键。
 2. **强制全键小写（`viper#373`）**：`AllSettings()` 将所有 map key 强制转小写，破坏动态 map（HTTP Headers、路由表、带大小写业务键）。
-3. **单体状态污染与下划线冲突**：`Loader` 复用同一 `*viper.Viper` 易串数据；`SetEnvKeyReplacer(".", "_")` 迫使 YAML 键禁止 `snake_case`，与仓库 `.golangci.yaml` 强制的 `tagliatelle`（`json`/`yaml`/`mapstructure` 统一 `snake_case`）冲突；传递依赖重、CVE 面大。
+3. **单体状态污染与下划线冲突**：`Loader` 复用同一 `*viper.Viper` 易串数据；`SetEnvKeyReplacer(".", "_")` 迫使 YAML 键禁止 `snake_case`，与仓库 `.golangci.yml` 强制的 `tagliatelle`（`json`/`yaml`/`mapstructure` 统一 `snake_case`）冲突；传递依赖重、CVE 面大。
 4. **默认值多信源漂移**：`creasty/defaults` 的 struct `default` tag、`Defaultable` 与仓库 `config.yaml` 并存且不互通，极易漂移。
 
 **`v1.x` 定位**：不背历史技术债务，**完全移除 `spf13/viper`、`creasty/defaults`、`Defaultable` 与逃生舱 `GetViper()`**，基于 **`knadh/koanf/v2`** 构建极薄、独立、生产级的 Go 配置内核。
@@ -266,7 +266,7 @@ flowchart TD
 
 1. **`CONFIG_*` 引导变量隔离与无前缀 Env 护栏**：
    - 所有 Env 读取一律跳过 `CONFIG_*` 引导变量，避免撞车业务 `config.timeout`。
-   - 推荐 `WithEnvPrefix("APP")` + `WithEnvDelimiter("__")`（全面对齐 `.golangci.yaml` `snake_case` 规范）。
+   - 推荐 `WithEnvPrefix("APP")` + `WithEnvDelimiter("__")`（全面对齐 `.golangci.yml` `snake_case` 规范）。
    - 未设 `WithEnvPrefix` 时，**仅允许 Env 覆盖基础配置层中已存在的叶子路径**（忽略大小写匹配并还原原大小写），保证 `LoadContext` 与 `Render` 行为一致且不把 `PATH`/`HOME` 灌入配置树。
 2. **`mapstructure/v2` 严格配置**：
    - `ZeroFields: true`（杜绝复用非零结构体时切片/字段残留脏数据）；
@@ -363,7 +363,7 @@ if err := loader.LoadContext(ctx, configPath, &cfg); err != nil {
 | `loader.Load(path, &cfg)` | 保留 `Load`，推荐 `LoadContext(ctx, path, &cfg)` | 支持远端拉取超时与取消 |
 | `loader.LoadDirectory(dir, &Cfg{})` (`[]any`) | `config.LoadDirectory[Cfg](ctx, loader, dir)` (`[]*Cfg`) | Go 1.26 泛型，消除断言与错误双包 |
 | `loader.GetString("a.b")` | 强类型 `cfg.A.B`（脱敏诊断用 `RenderRedacted`） | `Loader` 彻底无状态、并发安全 |
-| 仅 `_`、禁止 YAML 下划线键 | 默认 `_` 兼容旧部署；推荐 `WithEnvPrefix` + `WithEnvDelimiter("__")` | 对齐 `.golangci.yaml` `snake_case` 规范 |
+| 仅 `_`、禁止 YAML 下划线键 | 默认 `_` 兼容旧部署；推荐 `WithEnvPrefix` + `WithEnvDelimiter("__")` | 对齐 `.golangci.yml` `snake_case` 规范 |
 
 ---
 

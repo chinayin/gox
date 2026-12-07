@@ -1,21 +1,23 @@
 # gox/config/provider/nacos
 
-基于官方 `github.com/nacos-group/nacos-sdk-go/v2` 的独立 `gox/config.Provider` 子模块，同时支持**自建开源 Nacos** 与**阿里云 MSE Nacos**，纯内存深合并，绝不覆写磁盘上的业务配置文件。
+[中文文档](README_CN.md)
 
-## 覆盖优先级（低 -> 高）
+Independent `gox/config.Provider` sub-module wrapping the official `github.com/nacos-group/nacos-sdk-go/v2`, supporting both **self-hosted open-source Nacos** and **Alibaba Cloud MSE Nacos** via pure in-memory deep merge (never overwrites local config files on disk).
+
+## Priority Model (Low -> High)
 
 ```text
-仓库基础配置 (server.yaml)
-  < 远端环境配置 (Nacos data_id / data_ids，按声明顺序在内存深合并)
-    < 本机调试覆写 (server.local.yaml，不提交 Git，优先级高于 Nacos)
-      < 环境变量 (ENV)
+server.yaml (repo defaults)
+  < Nacos (data_id / data_ids deep-merged in memory in declared order)
+    < server.local.yaml (local dev override, git-ignored, overrides Nacos)
+      < ENV (runtime override)
 ```
 
-> 原则：**越靠近运行实例，优先级越高**。`server.yaml` 放公共默认值，Nacos 只需写该环境的差异项；本机联调改 `server.local.yaml` 可临时盖过远端 Nacos，不会影响共享环境。
+> Rule: **Closer to the running instance = higher priority.**
 
-## 使用方式
+## Usage
 
-### 方式一：通过独立 `config/boot.yaml` 装配（推荐）
+### 1. Optional `config/boot.yaml` (Recommended)
 
 ```go
 import (
@@ -24,7 +26,7 @@ import (
 )
 
 loader := config.NewLoader(
-    config.WithBootFile("config/boot.yaml"), // 无 boot.yaml 时自动静默跳过
+    config.WithBootFile("config/boot.yaml"), // skipped silently if absent
     config.WithStrictKeys(),
 )
 defer loader.Close()
@@ -35,33 +37,32 @@ if err := loader.LoadContext(ctx, "config/server.yaml", &cfg); err != nil {
 }
 ```
 
-`config/boot.yaml` 示例（支持单 `data_id` 或多 `data_ids` 共享同一底层连接按序叠加）：
+Example `config/boot.yaml` (supports single `data_id` or ordered `data_ids` sharing one underlying Nacos client):
 
 ```yaml
 nacos:
   addrs: ["mse-example.nacos.aliyuncs.com:8848"]
-  # endpoint: "mse-example.nacos.aliyuncs.com" # 或使用阿里云 MSE Endpoint + region_id
+  # endpoint: "mse-example.nacos.aliyuncs.com" # or MSE Endpoint + region_id
   # region_id: "cn-beijing"
   namespace: "go-dev"
   group: "DEFAULT_GROUP"
-  data_ids: ["common.yaml", "order-svc.yaml"]  # 按顺序覆盖，后缀 .json 自动按 JSON 解析
-  # 自建 Nacos 鉴权（推荐用 ${env:...} 避免明文进 Git）：
+  data_ids: ["common.yaml", "order-svc.yaml"]  # merged in order; .json auto-detected
+  # Self-hosted Nacos auth (use ${env:...} to keep secrets out of Git):
   # username: "${env:NACOS_USERNAME}"
   # password: "${env:NACOS_PASSWORD}"
-  # 阿里云 MSE 鉴权：
+  # Alibaba Cloud MSE auth:
   # access_key: "${env:MSE_ACCESS_KEY}"
   # secret_key: "${env:MSE_SECRET_KEY}"
   # ram_role_name: "your-ecs-ram-role"
-  # 容灾快照策略（默认 false 推荐用于 K8s Fail-Fast；ECS 离线容灾可设为 true）：
+  # Snapshot fallback policy (default false for K8s Fail-Fast; set true for ECS offline resilience):
   # allow_snapshot_fallback: false
   # cache_dir: "/tmp/gox-nacos-cache"
   # log_dir: "/tmp/gox-nacos-log"
 ```
 
-### 方式二：Go 代码显式构造
+### 2. Explicit Go Struct
 
 ```go
-// 单 DataID 用 NewProvider；多 DataIDs 用 NewProviders（共享单一连接）
 p, err := nacos.NewProvider(nacos.Config{
     Addrs:     []string{"127.0.0.1:8848"},
     Namespace: "prod-ns",
@@ -78,20 +79,16 @@ defer p.Close()
 loader := config.NewLoader(config.WithProvider(p), config.WithStrictKeys())
 ```
 
-## 容灾快照策略（`AllowSnapshotFallback`）
+## Snapshot Fallback (`AllowSnapshotFallback`)
 
-服务**已经启动后**，配置常驻内存结构体，即便 Nacos 不可达也完全不影响运行中进程。`allow_snapshot_fallback` 仅控制**启动拉取那一刻 Nacos 不可达时的行为**：
+Once a service has started, config lives in Go memory and is unaffected if Nacos later becomes unreachable. `allow_snapshot_fallback` controls behavior **at startup fetch time when Nacos is unreachable**:
 
-- **`false`（默认，K8s 推荐）**：设置 `NotLoadCacheAtStart=true` 与 `DisableUseSnapShot=true`，拉取失败立即 Fail-Fast，防止新 Pod 读到陈旧本地快照并进入流量（由 K8s 保留旧 Pod 继续服务）。
-- **`true`（传统 ECS / 弱网容灾可选）**：允许 Nacos SDK 回退读取 `cache_dir` 下上次成功拉取的磁盘快照，保障极端断网下仍可拉起进程。
+- **`false` (default, recommended for K8s)**: Sets `NotLoadCacheAtStart=true` and `DisableUseSnapShot=true` so startup fails fast instead of silently serving stale disk snapshots.
+- **`true` (optional for ECS / offline resilience)**: Allows Nacos SDK to fall back to the last cached snapshot under `cache_dir`.
 
-## 部署架构选型：进程外落盘 vs 应用内 SDK 拉取
+## Deployment Patterns: External Pull vs In-App SDK
 
-`gox/config` 天然兼容两种主流模式，团队可按场景自由选择：
+`gox/config` natively supports both patterns:
 
-1. **模式 1：进程外拉取落盘 -> 应用只读本地文件（推荐用于多语言 Node.js / Python / 轻量无 SDK 依赖服务）**
-   - 在 CI / 发布脚本 / K8s InitContainer 里从 Nacos 拉取配置文件到本地（不含明文密码，敏感项仍写 `${kms:...}` 占位符）；
-   - Go 服务直接用 `gox/config` 读本地 `server.yaml`，完全无需引入本子模块。
-2. **模式 2：应用内 SDK 内存拉取（本模块，推荐用于纯 Go 全环境一致体验）**
-   - 本机 `go run`、Docker Compose、K8s 一套代码跑通，纯内存深合并，不依赖外部拉取脚本或容器写权限；
-   - 后续按需平滑扩展运行期 `ListenConfig` 动态开关热更。
+1. **External pull to local file (recommended for polyglot Node.js / Python or zero-SDK services)**: Pull config in CI / entrypoint / InitContainer (keeping secrets as `${kms:...}` placeholders), and read the local file with `gox/config` without importing this sub-module.
+2. **In-app SDK memory pull (this module, recommended for Go consistency)**: Same Go code works across local `go run`, Docker Compose, and K8s with pure in-memory merging and a smooth future path to runtime `ListenConfig` hot updates.
