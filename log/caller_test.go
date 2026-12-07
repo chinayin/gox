@@ -321,3 +321,55 @@ func BenchmarkCallerTrimmer_Short(b *testing.B) {
 		_ = trimmer.Trim(path)
 	}
 }
+
+// benchDiscardWriter 替代 io.Discard，避免 modernize 误将压测 Handler 替换为 slog.DiscardHandler。
+type benchDiscardWriter struct{}
+
+func (benchDiscardWriter) Write(p []byte) (int, error) {
+	return len(p), nil
+}
+
+func BenchmarkLogger_CallerFormat(b *testing.B) {
+	cases := []struct {
+		name      string
+		format    string
+		addCaller bool
+		mode      string
+	}{
+		{name: "json_no_caller", format: FormatJSON, addCaller: false},
+		{name: "json_full", format: FormatJSON, addCaller: true, mode: CallerFull},
+		{name: "json_relative", format: FormatJSON, addCaller: true, mode: CallerRelative},
+		{name: "json_short", format: FormatJSON, addCaller: true, mode: CallerShort},
+		{name: "console_full", format: FormatConsole, addCaller: true, mode: CallerFull},
+		{name: "console_relative", format: FormatConsole, addCaller: true, mode: CallerRelative},
+	}
+
+	for _, tc := range cases {
+		b.Run(tc.name, func(b *testing.B) {
+			opts := Options{
+				Level:        LevelInfo,
+				Format:       tc.format,
+				AddCaller:    tc.addCaller,
+				CallerFormat: tc.mode,
+			}
+			handlerOpts := &slog.HandlerOptions{
+				Level:       slog.LevelInfo,
+				AddSource:   opts.AddCaller,
+				ReplaceAttr: buildSourceReplacer(opts),
+			}
+			var h slog.Handler
+			if tc.format == FormatJSON {
+				h = slog.NewJSONHandler(benchDiscardWriter{}, handlerOpts)
+			} else {
+				h = slog.NewTextHandler(benchDiscardWriter{}, handlerOpts)
+			}
+			logger := slog.New(h)
+
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				logger.Info("request handled", "user_id", 12345, "status", 200)
+			}
+		})
+	}
+}

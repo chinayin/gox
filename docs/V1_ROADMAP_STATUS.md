@@ -95,8 +95,8 @@
 
 ### 阶段 P2（`v1.x` 分支 + 独立子模块）— 插件化远端配置与密钥分发
 
-- [ ] `gox/config` 核心层落地 `Source` / `Resolver` 接口、`LoadContext`、内置 `file` Resolver 及统一 `ref+` 递归解析。
-- [ ] 独立子模块 `config/source/nacos` 与 `config/resolver/alikms`（独立 `go.mod`）。
+- [ ] `gox/config` 核心层落地 `Provider` / `Resolver` / `ScopedResolver` 接口、`LoadContext`、内置 `file`(`os.Root`) & `env` Resolver 及统一 `ref+` 递归解析。
+- [ ] 独立子模块 `config/provider/nacos` 与 `config/resolver/alikms`（独立 `go.mod`）。
 - [ ] 独立仓库建设 `cfgctl`（复用 `gox/config` 内核与驱动子模块）。
 
 ---

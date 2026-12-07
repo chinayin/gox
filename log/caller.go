@@ -81,10 +81,9 @@ func buildSourceReplacer(opts Options) func([]string, slog.Attr) slog.Attr {
 		if !ok || src == nil || src.File == "" {
 			return a
 		}
-		// 复制后再改写 File，保持官方 *slog.Source 标准结构，避免原地污染共享对象
-		cloned := *src
-		cloned.File = trimmer.Trim(src.File)
-		return slog.Any(slog.SourceKey, &cloned)
+		// slog 每条日志通过 Record.Source() 分配独立的 *slog.Source，原地改写 File 避免额外堆分配
+		src.File = trimmer.Trim(src.File)
+		return a
 	}
 }
 
