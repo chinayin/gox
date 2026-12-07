@@ -17,9 +17,12 @@ concurrency:
 
 jobs:
   build:
-    name: Build
-    runs-on: ubuntu-latest
+    name: Build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 10
+    strategy:
+      matrix:
+        os: [ ubuntu-latest ]
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
