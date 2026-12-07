@@ -9,4 +9,7 @@ var (
 
 	// ErrAlreadyInitialized is returned when SetDefault is called more than once.
 	ErrAlreadyInitialized = errors.New("gox/idgen: default generator already initialized")
+
+	// ErrInvalidGenerator is returned when a nil generator is passed to SetDefault.
+	ErrInvalidGenerator = errors.New("gox/idgen: generator cannot be nil")
 )

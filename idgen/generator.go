@@ -13,8 +13,11 @@ var defaultGen atomic.Pointer[Generator]
 
 // SetDefault sets the default global generator.
 // This should be called once at application startup.
-// Returns ErrAlreadyInitialized if called more than once.
+// Returns ErrInvalidGenerator if g is nil, or ErrAlreadyInitialized if called more than once.
 func SetDefault(g Generator) error {
+	if g == nil {
+		return ErrInvalidGenerator
+	}
 	if !defaultGen.CompareAndSwap(nil, &g) {
 		return ErrAlreadyInitialized
 	}

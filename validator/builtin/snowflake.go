@@ -1,6 +1,7 @@
 package builtin
 
 import (
+	"math"
 	"reflect"
 	"strconv"
 
@@ -15,7 +16,8 @@ func ValidateSnowflakeID(fl validator.FieldLevel) bool {
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		return field.Int() > 0
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		return field.Uint() > 0
+		val := field.Uint()
+		return val > 0 && val <= math.MaxInt64
 	case reflect.String:
 		idStr := field.String()
 		if idStr == "" {

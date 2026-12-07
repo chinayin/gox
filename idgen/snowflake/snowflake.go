@@ -86,19 +86,42 @@ type Node struct {
 // attach methods onto the ID.
 type ID int64
 
+// NodeConfig 定义实例级 Snowflake 配置，避免修改包级全局变量导致并发竞态。
+type NodeConfig struct {
+	Epoch    int64 // 起始毫秒时间戳，0 时默认使用包级 Epoch
+	NodeBits uint8 // 节点位宽，0 时默认使用包级 NodeBits
+	StepBits uint8 // 序列号位宽，0 时默认使用包级 StepBits
+}
+
 // NewNode returns a new snowflake node that can be used to generate snowflake
 // IDs
 func NewNode(node int64) (*Node, error) {
-	if NodeBits+StepBits > 22 {
+	return NewNodeWithConfig(node, NodeConfig{
+		Epoch:    Epoch,
+		NodeBits: NodeBits,
+		StepBits: StepBits,
+	})
+}
+
+// NewNodeWithConfig 使用独立配置创建 Snowflake 节点，不读写包级可变全局变量。
+func NewNodeWithConfig(node int64, cfg NodeConfig) (*Node, error) {
+	if cfg.Epoch == 0 {
+		cfg.Epoch = Epoch
+	}
+	if cfg.NodeBits == 0 && cfg.StepBits == 0 {
+		cfg.NodeBits = NodeBits
+		cfg.StepBits = StepBits
+	}
+	if cfg.NodeBits+cfg.StepBits > 22 {
 		return nil, errors.New("remember, you have a total 22 bits to share between Node/Step")
 	}
 	n := Node{}
 	n.node = node
-	n.nodeMax = -1 ^ (-1 << NodeBits)
-	n.nodeMask = n.nodeMax << StepBits
-	n.stepMask = -1 ^ (-1 << StepBits)
-	n.timeShift = NodeBits + StepBits
-	n.nodeShift = StepBits
+	n.nodeMax = -1 ^ (-1 << cfg.NodeBits)
+	n.nodeMask = n.nodeMax << cfg.StepBits
+	n.stepMask = -1 ^ (-1 << cfg.StepBits)
+	n.timeShift = cfg.NodeBits + cfg.StepBits
+	n.nodeShift = cfg.StepBits
 
 	if n.node < 0 || n.node > n.nodeMax {
 		return nil, errors.New("Node number must be between 0 and " + strconv.FormatInt(n.nodeMax, 10))
@@ -106,7 +129,7 @@ func NewNode(node int64) (*Node, error) {
 
 	curTime := time.Now()
 	// add time.Duration to curTime to make sure we use the monotonic clock if available
-	n.epoch = curTime.Add(time.Unix(Epoch/1000, (Epoch%1000)*1000000).Sub(curTime))
+	n.epoch = curTime.Add(time.Unix(cfg.Epoch/1000, (cfg.Epoch%1000)*1000000).Sub(curTime))
 
 	return &n, nil
 }
@@ -120,6 +143,12 @@ func (n *Node) Generate() ID {
 	defer n.mu.Unlock()
 
 	now := time.Since(n.epoch).Milliseconds()
+
+	// 防御时钟回拨，等待时间追平上次生成时刻，避免归零产生重复 ID
+	for now < n.time {
+		time.Sleep(time.Millisecond)
+		now = time.Since(n.epoch).Milliseconds()
+	}
 
 	if now == n.time {
 		n.step = (n.step + 1) & n.stepMask
@@ -180,6 +209,9 @@ func ParseBase2(id string) (ID, error) {
 // NOTE: There are many different base32 implementations so becareful when
 // doing any interoperation.
 func (f ID) Base32() string {
+	if f < 0 {
+		return ""
+	}
 	if f < 32 {
 		return string(encodeBase32Map[f])
 	}
@@ -227,6 +259,9 @@ func ParseBase36(id string) (ID, error) {
 
 // Base58 returns a base58 string of the snowflake ID
 func (f ID) Base58() string {
+	if f < 0 {
+		return ""
+	}
 	if f < 58 {
 		return string(encodeBase58Map[f])
 	}

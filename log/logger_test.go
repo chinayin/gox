@@ -2,6 +2,7 @@ package log
 
 import (
 	"bytes"
+	"errors"
 	"log/slog"
 	"os"
 	"strings"
@@ -94,9 +95,13 @@ func TestParseLevel(t *testing.T) {
 		expected slog.Level
 	}{
 		{"debug", slog.LevelDebug},
+		{"DEBUG", slog.LevelDebug},
+		{" info ", slog.LevelInfo},
 		{"info", slog.LevelInfo},
 		{"warn", slog.LevelWarn},
+		{"WARN", slog.LevelWarn},
 		{"error", slog.LevelError},
+		{"Error", slog.LevelError},
 		{"invalid", slog.LevelInfo}, // default
 	}
 
@@ -173,6 +178,55 @@ func TestLogger_Close(t *testing.T) {
 	// 验证文件存在
 	if _, err := os.Stat(logFile); err != nil {
 		t.Errorf("log file should exist after Close(): %v", err)
+	}
+
+	// 重复调用 Close() 应保持幂等
+	if err := logger.Close(); err != nil {
+		t.Errorf("second Close() error = %v", err)
+	}
+}
+
+func TestNewWithCloser_IdempotentAndPropagatesError(t *testing.T) {
+	wantErr := errors.New("close failed")
+	calls := 0
+	logger := NewWithCloser(slog.DiscardHandler, func() error {
+		calls++
+		return wantErr
+	})
+
+	if err := logger.Close(); !errors.Is(err, wantErr) {
+		t.Fatalf("first Close() error = %v, want %v", err, wantErr)
+	}
+	if err := logger.Close(); !errors.Is(err, wantErr) {
+		t.Fatalf("second Close() error = %v, want %v", err, wantErr)
+	}
+	if calls != 1 {
+		t.Fatalf("cleanup called %d times, want 1", calls)
+	}
+}
+
+func TestNew_CaseInsensitiveFormat(t *testing.T) {
+	tmpFile := t.TempDir() + "/upper.log"
+	logger, err := New(Options{
+		Level:  "DEBUG",
+		Format: "JSON",
+		Output: tmpFile,
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	logger.Debug("hello upper")
+	if err := logger.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+
+	content, err := os.ReadFile(tmpFile)
+	if err != nil {
+		t.Fatalf("ReadFile() error = %v", err)
+	}
+	text := string(content)
+	if !strings.Contains(text, `"msg":"hello upper"`) {
+		t.Errorf("expected JSON output with debug message, got: %s", text)
 	}
 }
 

@@ -4,4 +4,4 @@
 package gox
 
 // Version is the current tagged release of the library.
-const Version = "0.1.0"
+const Version = "1.0.0"
