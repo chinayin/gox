@@ -16,6 +16,14 @@ type CommandAdapter interface {
 	GetFlags() map[string]FlagInfo
 }
 
+// AppNamer 可选扩展接口，用于为结构化日志提供简短的应用标识名（如 cobra 的 cmd.Name()）。
+// 当 CommandAdapter.GetName() 返回较长描述（如 cobra 的 cmd.Short）时，
+// 实现此接口可让结构化日志中的 app 字段保持简短清晰，同时不影响 Banner 展示兼容。
+type AppNamer interface {
+	// GetAppName 获取简短应用名称
+	GetAppName() string
+}
+
 // FlagInfo 命令行参数信息
 type FlagInfo struct {
 	Name         string // 参数名称

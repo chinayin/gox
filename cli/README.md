@@ -6,9 +6,10 @@ Professional command-line output formatting for Go applications.
 
 ## Features
 
-- Clean, professional startup banners
+- Clean, professional startup banners for interactive terminals (`Print`)
+- Single-line structured `log/slog` startup output for containers / K8s (`Log`, `LogWith`, `Attrs`)
 - Automatic color detection (respects NO_COLOR)
-- Command adapter support for auto-extracting parameters
+- Command adapter support for auto-extracting and masking CLI parameters
 - Fluent API for easy configuration
 - Customizable output writer for testing
 
@@ -81,6 +82,27 @@ func run(cmd *cobra.Command, args []string) error {
 }
 ```
 
+## Structured Logging (K8s / Containers)
+
+For services running in Kubernetes or containers where stdout is collected as JSON logs, use `Log()` (or `LogWith(logger)`) instead of `Print()` after initializing `gox/log` and calling `slog.SetDefault`:
+
+```go
+// Initialize gox/log and slog.SetDefault first
+startup := cli.NewStartupWithAdapter(clicobra.NewAdapter(cmd)).
+    AutoAddFlags("help", "version").
+    AddSection(
+        cli.NewSection("Configuration").
+            Add("Config", configPath).
+            Add("Auth Mode", cfg.AuthMode),
+    ).
+    AddEndpoint("HTTP", cfg.HTTPAddr)
+
+// Emit a single structured INFO record (follows slog JSON/text handler)
+startup.Log()
+```
+
+Keys are normalized to `snake_case` (e.g. `"Auth Mode"` -> `"auth_mode"`, `"HTTP"` -> `"http"`), and the Cobra adapter uses `cmd.Name()` for the `app` field while keeping `cmd.Short` for `Print()`.
+
 ## API Reference
 
 ### Startup
@@ -94,6 +116,9 @@ func (s *Startup) AutoAddFlags(excludeNames ...string) *Startup
 func (s *Startup) AddSection(section *Section) *Startup
 func (s *Startup) AddEndpoint(name, url string) *Startup
 func (s *Startup) Print()
+func (s *Startup) Log()
+func (s *Startup) LogWith(logger *slog.Logger)
+func (s *Startup) Attrs() []slog.Attr
 ```
 
 ### Section
@@ -103,13 +128,18 @@ func NewSection(title string) *Section
 func (s *Section) Add(key string, value any) *Section
 ```
 
-### CommandAdapter
+### CommandAdapter & AppNamer
 
 ```go
 type CommandAdapter interface {
     GetName() string
     GetVersion() string
     GetFlags() map[string]FlagInfo
+}
+
+// Optional interface for providing a short app identifier in structured logs.
+type AppNamer interface {
+    GetAppName() string
 }
 ```
 

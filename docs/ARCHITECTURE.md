@@ -27,7 +27,7 @@
 | `config` | 统一配置加载管道（默认层 + 文件/远端覆盖源 + 环境变量 + `${<scheme>:<target>}` 密钥解析 + 校验） | 基于 `knadh/koanf/v2` 薄封装（v1.x 彻底移除 Viper 历史债务），核心层零云 SDK 依赖 |
 | `validator` | 结构体校验与中英文翻译封装 | `go-playground/validator/v10` |
 | `idgen` | 统一 ID 生成抽象与 Snowflake 实现 | 零第三方依赖 |
-| `cli` / `cli/cobra` | 统一启动 Banner 与脱敏输出 | `golang.org/x/term`、`spf13/cobra`（存量保留） |
+| `cli` / `cli/cobra` | 统一启动信息收集、脱敏与双形态输出（Banner / `log/slog`） | `golang.org/x/term`、`spf13/cobra`（存量保留） |
 
 **硬红线**：严禁向根 `go.mod` 引入任何云厂商 SDK（阿里云/AWS/GCP）、配置/注册中心 SDK（Nacos/Apollo/Consul）、OTel 导出器、数据库或 MQ 驱动。
 

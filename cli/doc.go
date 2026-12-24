@@ -1,12 +1,13 @@
-// Package cli provides professional command-line output formatting.
+// Package cli provides standardized startup output formatting for Go applications.
 //
-// This package offers standardized startup banners, configuration summaries,
-// and status messages for CLI applications, with automatic parameter extraction
-// from command-line frameworks.
+// This package offers two output forms sharing the same startup metadata collector
+// and sensitive-parameter masking:
+//   - Print: human-readable startup banner for interactive terminals / CLIs
+//   - Log / LogWith / Attrs: single-line structured log/slog output for containers / Kubernetes
 //
 // # Basic Usage
 //
-// Create a startup banner with configuration sections:
+// Create a startup summary with configuration sections:
 //
 //	import "github.com/chinayin/gox/cli"
 //
@@ -18,7 +19,9 @@
 //		).
 //		AddEndpoint("Health", "http://localhost:8080/health")
 //
-//	startup.Print()
+//	startup.Print() // interactive terminal banner
+//	// or:
+//	startup.Log()   // single-line structured INFO log via slog.Default()
 //
 // Output:
 //
@@ -68,12 +71,18 @@
 //
 // # Custom Adapters
 //
-// Implement the CommandAdapter interface for other CLI frameworks:
+// Implement the CommandAdapter interface for other CLI frameworks.
+// Optionally implement AppNamer to provide a short app identifier for structured logs
+// when GetName returns a descriptive banner title:
 //
 //	type CommandAdapter interface {
 //		GetName() string
 //		GetVersion() string
 //		GetFlags() map[string]FlagInfo
+//	}
+//
+//	type AppNamer interface {
+//		GetAppName() string
 //	}
 //
 // # Color Support

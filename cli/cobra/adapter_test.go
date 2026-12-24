@@ -1,8 +1,12 @@
 package cobra
 
 import (
+	"bytes"
+	"encoding/json"
+	"log/slog"
 	"testing"
 
+	"github.com/chinayin/gox/cli"
 	"github.com/spf13/cobra"
 )
 
@@ -174,5 +178,76 @@ func TestNewAdapter(t *testing.T) {
 	}
 	if adapter.GetVersion() != "1.0.0" {
 		t.Errorf("expected version '1.0.0', got %q", adapter.GetVersion())
+	}
+}
+
+func TestAdapter_GetAppName(t *testing.T) {
+	tests := []struct {
+		name     string
+		cmdUse   string
+		cmdShort string
+		expected string
+	}{
+		{
+			name:     "prefers cmd name over short",
+			cmdUse:   "goproxy [flags]",
+			cmdShort: "Minimal Go module proxy",
+			expected: "goproxy",
+		},
+		{
+			name:     "falls back to short when use is empty",
+			cmdUse:   "",
+			cmdShort: "My Application",
+			expected: "My Application",
+		},
+		{
+			name:     "falls back to default when both empty",
+			cmdUse:   "",
+			cmdShort: "",
+			expected: "App",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cmd := &cobra.Command{
+				Use:   tt.cmdUse,
+				Short: tt.cmdShort,
+			}
+			adapter := NewAdapter(cmd)
+			namer, ok := adapter.(cli.AppNamer)
+			if !ok {
+				t.Fatal("expected cobra adapter to implement cli.AppNamer")
+			}
+			if got := namer.GetAppName(); got != tt.expected {
+				t.Errorf("GetAppName() = %q, want %q", got, tt.expected)
+			}
+		})
+	}
+}
+
+func TestNewStartupWithAdapter_LogUsesShortAppName(t *testing.T) {
+	cmd := &cobra.Command{
+		Use:     "goproxy",
+		Short:   "Minimal Go module proxy for private GitLab SDKs and public modules",
+		Version: "0.3.2",
+	}
+
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, nil))
+
+	cli.NewStartupWithAdapter(NewAdapter(cmd)).
+		AddEndpoint("HTTP", ":8000").
+		LogWith(logger)
+
+	var record map[string]any
+	if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &record); err != nil {
+		t.Fatalf("expected valid JSON output, err=%v, raw=%s", err, buf.String())
+	}
+	if record["app"] != "goproxy" {
+		t.Errorf("app = %v, want goproxy", record["app"])
+	}
+	if record["version"] != "0.3.2" {
+		t.Errorf("version = %v, want 0.3.2", record["version"])
 	}
 }

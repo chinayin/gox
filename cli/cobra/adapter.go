@@ -12,12 +12,17 @@ type Adapter struct {
 	cmd *cobra.Command
 }
 
+var (
+	_ cli.CommandAdapter = (*Adapter)(nil)
+	_ cli.AppNamer       = (*Adapter)(nil)
+)
+
 // NewAdapter 创建 Cobra 适配器
 func NewAdapter(cmd *cobra.Command) cli.CommandAdapter {
 	return &Adapter{cmd: cmd}
 }
 
-// GetName 获取应用名称
+// GetName 获取应用展示名称（优先 Short，用于 Banner 标题展示）
 func (a *Adapter) GetName() string {
 	if a.cmd.Short != "" {
 		return a.cmd.Short
@@ -29,6 +34,14 @@ func (a *Adapter) GetName() string {
 		return a.cmd.Use
 	}
 	return "App"
+}
+
+// GetAppName 获取简短应用名称（优先 cmd.Name()，用于结构化日志的 app 字段）
+func (a *Adapter) GetAppName() string {
+	if name := a.cmd.Name(); name != "" {
+		return name
+	}
+	return a.GetName()
 }
 
 // GetVersion 获取应用版本
