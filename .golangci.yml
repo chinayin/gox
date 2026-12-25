@@ -77,7 +77,6 @@ linters:
       locale: US
       ignore-rules:
         - chinayin
-        - uhomes
         - gox
 
     # ========== 代码风格（中等严格）==========
