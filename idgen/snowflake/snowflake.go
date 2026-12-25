@@ -164,9 +164,9 @@ func (n *Node) Generate() ID {
 
 	n.time = now
 
-	r := ID((now)<<n.timeShift |
+	r := ID(now<<n.timeShift |
 		(n.node << n.nodeShift) |
-		(n.step),
+		n.step,
 	)
 
 	return r
