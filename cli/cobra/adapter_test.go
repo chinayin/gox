@@ -251,3 +251,72 @@ func TestNewStartupWithAdapter_LogUsesShortAppName(t *testing.T) {
 		t.Errorf("version = %v, want 0.3.2", record["version"])
 	}
 }
+
+// 服务放在子命令（如 serve）里时，名称与版本仍取根命令，参数取当前子命令
+func TestAdapter_SubcommandReportsProgram(t *testing.T) {
+	tests := []struct {
+		name    string
+		startup func(cmd *cobra.Command) *cli.Startup
+		wantApp string
+	}{
+		{
+			name: "defaults to root command name",
+			startup: func(cmd *cobra.Command) *cli.Startup {
+				return cli.NewStartupWithAdapter(NewAdapter(cmd))
+			},
+			wantApp: "order-svc",
+		},
+		{
+			name: "explicit name wins over adapter",
+			startup: func(cmd *cobra.Command) *cli.Startup {
+				return cli.NewStartup("order-worker", cmd.Root().Version).WithAdapter(NewAdapter(cmd))
+			},
+			wantApp: "order-worker",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			logger := slog.New(slog.NewJSONHandler(&buf, nil))
+
+			root := &cobra.Command{Use: "order-svc", Short: "Order service", Version: "1.2.3"}
+			root.PersistentFlags().String("config", "config/config.yaml", "")
+			serve := &cobra.Command{
+				Use:   "serve",
+				Short: "Run the server",
+				RunE: func(cmd *cobra.Command, _ []string) error {
+					if got := NewAdapter(cmd).GetName(); got != "Order service" {
+						t.Errorf("GetName() = %q, want root Short", got)
+					}
+					tt.startup(cmd).AutoAddFlags("help", "version").LogWith(logger)
+					return nil
+				},
+			}
+			serve.Flags().String("addr", ":8000", "")
+			root.AddCommand(serve)
+			root.SetArgs([]string{"serve", "--config", "x.yaml", "--addr", ":9000"})
+			if err := root.Execute(); err != nil {
+				t.Fatalf("execute: %v", err)
+			}
+
+			var record struct {
+				App        string            `json:"app"`
+				Version    string            `json:"version"`
+				Parameters map[string]string `json:"parameters"`
+			}
+			if err := json.Unmarshal(buf.Bytes(), &record); err != nil {
+				t.Fatalf("expected valid JSON output, err=%v, raw=%s", err, buf.String())
+			}
+			if record.App != tt.wantApp {
+				t.Errorf("app = %q, want %q", record.App, tt.wantApp)
+			}
+			if record.Version != "1.2.3" {
+				t.Errorf("version = %q, want 1.2.3", record.Version)
+			}
+			if record.Parameters["config"] != "x.yaml" || record.Parameters["addr"] != ":9000" {
+				t.Errorf("parameters = %v, want config and addr", record.Parameters)
+			}
+		})
+	}
+}

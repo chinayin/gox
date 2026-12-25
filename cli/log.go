@@ -30,8 +30,8 @@ func (s *Startup) LogWith(logger *slog.Logger) {
 // Section 标题、配置项键名和端点名称会自动规整为 snake_case。
 func (s *Startup) Attrs() []slog.Attr {
 	attrs := make([]slog.Attr, 0, 3+len(s.sections)+1)
-	if app := s.appName(); app != "" {
-		attrs = append(attrs, slog.String("app", app))
+	if s.appName != "" {
+		attrs = append(attrs, slog.String("app", s.appName))
 	}
 	if s.version != "" {
 		attrs = append(attrs, slog.String("version", s.version))
@@ -51,16 +51,6 @@ func (s *Startup) Attrs() []slog.Attr {
 	}
 
 	return attrs
-}
-
-// appName 返回用于结构化日志的应用短名，优先使用适配器实现的 AppNamer 接口。
-func (s *Startup) appName() string {
-	if namer, ok := s.adapter.(AppNamer); ok {
-		if name := namer.GetAppName(); name != "" {
-			return name
-		}
-	}
-	return s.name
 }
 
 // buildSectionAttr 将 Section 转换为 slog 分组属性。

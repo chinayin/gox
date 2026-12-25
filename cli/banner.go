@@ -22,6 +22,7 @@ const maskedValue = "******"
 // Startup provides a fluent interface for printing startup information.
 type Startup struct {
 	name      string
+	appName   string // 结构化日志的 app 字段
 	version   string
 	writer    io.Writer
 	useColor  bool
@@ -34,6 +35,7 @@ type Startup struct {
 func NewStartup(name, version string) *Startup {
 	return &Startup{
 		name:      name,
+		appName:   name,
 		version:   version,
 		writer:    os.Stdout,
 		useColor:  supportsColor(),
@@ -45,8 +47,16 @@ func NewStartup(name, version string) *Startup {
 // NewStartupWithAdapter creates a new startup printer from a command adapter.
 // It automatically extracts the application name and version from the adapter.
 func NewStartupWithAdapter(adapter CommandAdapter) *Startup {
+	name := adapter.GetName()
+	appName := name
+	if namer, ok := adapter.(AppNamer); ok {
+		if short := namer.GetAppName(); short != "" {
+			appName = short
+		}
+	}
 	return &Startup{
-		name:      adapter.GetName(),
+		name:      name,
+		appName:   appName,
 		version:   adapter.GetVersion(),
 		writer:    os.Stdout,
 		useColor:  supportsColor(),

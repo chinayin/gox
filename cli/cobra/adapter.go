@@ -17,37 +17,39 @@ var (
 	_ cli.AppNamer       = (*Adapter)(nil)
 )
 
-// NewAdapter 创建 Cobra 适配器
+// NewAdapter 创建 Cobra 适配器。
+// 传入当前执行的命令即可：名称与版本取自根命令，参数取自该命令。
 func NewAdapter(cmd *cobra.Command) cli.CommandAdapter {
 	return &Adapter{cmd: cmd}
 }
 
-// GetName 获取应用展示名称（优先 Short，用于 Banner 标题展示）
+// GetName 获取应用展示名称（优先根命令 Short，用于 Banner 标题展示）
 func (a *Adapter) GetName() string {
-	if a.cmd.Short != "" {
-		return a.cmd.Short
+	root := a.cmd.Root()
+	if root.Short != "" {
+		return root.Short
 	}
-	if name := a.cmd.Name(); name != "" {
+	if name := root.Name(); name != "" {
 		return name
 	}
-	if a.cmd.Use != "" {
-		return a.cmd.Use
+	if root.Use != "" {
+		return root.Use
 	}
 	return "App"
 }
 
-// GetAppName 获取简短应用名称（优先 cmd.Name()，用于结构化日志的 app 字段）
+// GetAppName 获取程序名（优先根命令名称，用于结构化日志的 app 字段）
 func (a *Adapter) GetAppName() string {
-	if name := a.cmd.Name(); name != "" {
+	if name := a.cmd.Root().Name(); name != "" {
 		return name
 	}
 	return a.GetName()
 }
 
-// GetVersion 获取应用版本
+// GetVersion 获取应用版本（取自根命令）
 func (a *Adapter) GetVersion() string {
-	if a.cmd.Version != "" {
-		return a.cmd.Version
+	if version := a.cmd.Root().Version; version != "" {
+		return version
 	}
 	return "unknown"
 }

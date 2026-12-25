@@ -101,7 +101,7 @@ startup := cli.NewStartupWithAdapter(clicobra.NewAdapter(cmd)).
 startup.Log()
 ```
 
-Keys are normalized to `snake_case` (e.g. `"Auth Mode"` -> `"auth_mode"`, `"HTTP"` -> `"http"`), and the Cobra adapter uses `cmd.Name()` for the `app` field while keeping `cmd.Short` for `Print()`.
+Keys are normalized to `snake_case` (e.g. `"Auth Mode"` -> `"auth_mode"`, `"HTTP"` -> `"http"`), and the Cobra adapter uses the program name (the root command's `Name()`) for the `app` field while keeping the root command's `Short` for `Print()`. Inside a subcommand such as `serve`, pass the current `cmd`: name and version still come from the root command, flags from `cmd`. To report another name, use `cli.NewStartup(name, version).WithAdapter(adapter)`.
 
 ## API Reference
 

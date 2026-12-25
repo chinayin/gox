@@ -101,7 +101,7 @@ startup := cli.NewStartupWithAdapter(clicobra.NewAdapter(cmd)).
 startup.Log()
 ```
 
-分组标题、配置项键名与端点名称会自动规整为 `snake_case`（如 `"Auth Mode"` → `"auth_mode"`、`"HTTP"` → `"http"`）；Cobra 适配器实现了 `AppNamer`，日志中的 `app` 字段会优先使用简短命令名 `cmd.Name()`，而 `Print()` 保持 `cmd.Short` 不变。
+分组标题、配置项键名与端点名称会自动规整为 `snake_case`（如 `"Auth Mode"` → `"auth_mode"`、`"HTTP"` → `"http"`）；Cobra 适配器实现了 `AppNamer`，日志中的 `app` 字段使用程序名（根命令的 `Name()`），而 `Print()` 使用根命令的 `Short`。在 `serve` 等子命令里直接传当前 `cmd` 即可：名称与版本仍取自根命令，参数取自 `cmd`。需要显示其他名称时，使用 `cli.NewStartup(name, version).WithAdapter(adapter)`。
 
 ## API 参考
 
@@ -137,7 +137,7 @@ type CommandAdapter interface {
     GetFlags() map[string]FlagInfo
 }
 
-// 可选扩展接口：为结构化日志提供简短应用名（如 cobra 的 cmd.Name()）
+// 可选扩展接口：为结构化日志提供简短应用名（如 cobra 根命令的 Name()）
 type AppNamer interface {
     GetAppName() string
 }
